@@ -1,0 +1,353 @@
+"""Serialized, fail-closed RPC sessions for a protocol without request IDs."""
+
+import asyncio
+import math
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import Enum
+from typing import Self
+
+from .constants import FUNCTION, FUNCTION_PARAM, FUNCTION_RESULT, UNKNOWN, VALUE_CHANGED
+from .errors import (
+    ConnectionInvalidated,
+    ProtocolError,
+    RpcTimeout,
+    TransportError,
+    VerificationError,
+    WriteRejected,
+)
+from .transport import BluetoothTransport
+
+_NAME = re.compile(r"[A-Z][A-Z0-9_]*\Z", re.ASCII)
+
+
+def validate_name(name: str) -> None:
+    if not isinstance(name, str) or not _NAME.fullmatch(name):
+        raise ValueError("Expected an uppercase ASCII protocol identifier")
+
+
+class SessionState(str, Enum):
+    NEW = "new"
+    CONNECTING = "connecting"
+    READY = "ready"
+    INVALID = "invalid"
+    CLOSED = "closed"
+
+
+@dataclass(frozen=True)
+class ChangeEvent:
+    payload: bytes
+    property_name: str | None
+
+
+@dataclass(frozen=True)
+class RawWriteResult:
+    ack: bytes
+    readback: bytes | None
+
+
+class RpcSession:
+    """One connection lifetime. Invalid/closed instances cannot be reopened.
+
+    Timeout applies to each RPC, including its GATT writes. A setter and its
+    optional readback share one lock; readback has a separate RPC deadline.
+    No retries, initialization writes, or automatic change-event reads occur.
+    """
+
+    def __init__(
+        self,
+        transport: BluetoothTransport,
+        *,
+        timeout: float = 5.0,
+        settle_delay: float = 1.0,
+        connect_timeout: float = 30.0,
+        cleanup_timeout: float = 5.0,
+        subscribe_unknown: bool = False,
+    ) -> None:
+        for name, value in (
+            ("timeout", timeout),
+            ("connect_timeout", connect_timeout),
+            ("cleanup_timeout", cleanup_timeout),
+        ):
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive")
+        if not math.isfinite(settle_delay) or settle_delay < 0:
+            raise ValueError("settle_delay must be finite and nonnegative")
+        self._transport = transport
+        self.timeout = timeout
+        self._settle_delay = settle_delay
+        self._connect_timeout = connect_timeout
+        self._cleanup_timeout = cleanup_timeout
+        self._subscribe_unknown = subscribe_unknown
+        self._state = SessionState.NEW
+        self.invalid_reason: ConnectionInvalidated | None = None
+        self.cleanup_errors: list[Exception] = []
+        self._lock = asyncio.Lock()
+        # Cleanup must not race an ATT write or a partially completed connect.
+        self._io_lock = asyncio.Lock()
+        self._pending: asyncio.Future[bytes] | None = None
+        self._accept_result = False
+        self._subscriptions: list[str] = []
+        self._cleanup_task: asyncio.Task[None] | None = None
+        # Bounded diagnostic queues retain recent events without growing forever.
+        self.changes: asyncio.Queue[ChangeEvent] = asyncio.Queue(maxsize=256)
+        self.unknown: asyncio.Queue[bytes] = asyncio.Queue(maxsize=256)
+        self.unexpected_results: asyncio.Queue[bytes] = asyncio.Queue(maxsize=256)
+        self._transport.set_disconnected_callback(self._on_disconnected)
+
+    @property
+    def state(self) -> SessionState:
+        return self._state
+
+    @property
+    def is_valid(self) -> bool:
+        return self._state is SessionState.READY and self._transport.is_connected
+
+    async def __aenter__(self) -> Self:
+        await self.open()
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.close()
+
+    async def open(self) -> None:
+        async with self._lock:
+            if self._state is not SessionState.NEW:
+                raise ConnectionInvalidated("Create a new session for each connection")
+            self._state = SessionState.CONNECTING
+            try:
+                async with asyncio.timeout(self._connect_timeout):
+                    async with self._io_lock:
+                        await self._transport.connect()
+                        self._check_connecting()
+                        await self._subscribe(FUNCTION_RESULT, self._on_result)
+                        await self._subscribe(VALUE_CHANGED, self._on_change)
+                        if self._subscribe_unknown:
+                            await self._subscribe(UNKNOWN, self._on_unknown)
+                        await asyncio.sleep(self._settle_delay)
+                        self._check_connecting()
+                self._state = SessionState.READY
+            except asyncio.CancelledError:
+                self._invalidate(ConnectionInvalidated("Connection setup cancelled"))
+                await self._wait_cleanup()
+                raise
+            except Exception as exc:
+                error = self.invalid_reason or (
+                    exc
+                    if isinstance(exc, ConnectionInvalidated)
+                    else TransportError("Connection setup failed")
+                )
+                self._invalidate(error)
+                await self._wait_cleanup()
+                if error is exc:
+                    raise
+                raise error from exc
+
+    def _check_connecting(self) -> None:
+        if (
+            self._state is not SessionState.CONNECTING
+            or not self._transport.is_connected
+        ):
+            raise self.invalid_reason or ConnectionInvalidated(
+                "Disconnected during setup"
+            )
+
+    async def _subscribe(self, uuid: str, callback: Callable[[bytes], None]) -> None:
+        await self._transport.start_notify(uuid, callback)
+        self._subscriptions.append(uuid)
+        self._check_connecting()
+
+    async def close(self) -> None:
+        # Closing interrupts an in-flight result wait and prevents queued callers
+        # from sending, rather than waiting behind a possibly hung transaction.
+        self._state = SessionState.CLOSED
+        self._fail_pending(ConnectionInvalidated("Session closed"))
+        self._start_cleanup()
+        await self._wait_cleanup()
+
+    def _start_cleanup(self) -> None:
+        if self._cleanup_task is None:
+            self._cleanup_task = asyncio.create_task(self._cleanup())
+
+    async def _wait_cleanup(self) -> None:
+        if self._cleanup_task is not None:
+            # A second cancellation must not cancel transport cleanup itself.
+            await asyncio.shield(self._cleanup_task)
+
+    async def _cleanup(self) -> None:
+        async with self._io_lock:
+            await self._disconnect()
+
+    async def _disconnect(self) -> None:
+        for uuid in reversed(self._subscriptions):
+            try:
+                async with asyncio.timeout(self._cleanup_timeout):
+                    await self._transport.stop_notify(uuid)
+            except Exception as exc:
+                self.cleanup_errors.append(exc)
+        self._subscriptions.clear()
+        # Always try disconnect, even when notification removal failed.
+        try:
+            async with asyncio.timeout(self._cleanup_timeout):
+                await self._transport.disconnect()
+        except Exception as exc:
+            self.cleanup_errors.append(exc)
+
+    def _fail_pending(self, error: ConnectionInvalidated) -> None:
+        if self._pending is not None and not self._pending.done():
+            self._pending.set_exception(error)
+
+    def _invalidate(self, reason: ConnectionInvalidated) -> None:
+        if self._state in (SessionState.INVALID, SessionState.CLOSED):
+            return
+        self.invalid_reason = reason
+        self._state = SessionState.INVALID
+        self._fail_pending(reason)
+        self._start_cleanup()
+
+    def _on_disconnected(self) -> None:
+        self._invalidate(ConnectionInvalidated("Bluetooth disconnected"))
+
+    def _on_result(self, payload: bytes) -> None:
+        payload = bytes(payload)
+        if (
+            self._state is not SessionState.READY
+            or self._pending is None
+            or self._pending.done()
+            or not self._accept_result
+        ):
+            self._append_recent(self.unexpected_results, payload)
+            self._invalidate(ProtocolError("Unexpected or duplicate FUNCTION_RESULT"))
+            return
+        self._pending.set_result(payload)
+
+    @staticmethod
+    def _append_recent(queue: asyncio.Queue[bytes], payload: bytes) -> None:
+        if queue.full():
+            queue.get_nowait()
+        queue.put_nowait(payload)
+
+    def _on_change(self, payload: bytes) -> None:
+        payload = bytes(payload)
+        try:
+            name = payload.decode("ascii")
+            validate_name(name)
+        except (ValueError, UnicodeDecodeError):
+            name = None
+        if self.changes.full():
+            self.changes.get_nowait()
+        self.changes.put_nowait(ChangeEvent(payload, name))
+
+    def _on_unknown(self, payload: bytes) -> None:
+        self._append_recent(self.unknown, bytes(payload))
+
+    def _ensure_ready(self) -> None:
+        if self._state is SessionState.READY and not self._transport.is_connected:
+            self._invalidate(ConnectionInvalidated("Bluetooth is no longer connected"))
+        if not self.is_valid:
+            raise self.invalid_reason or ConnectionInvalidated(
+                f"Session is {self._state.value}; create and open a new session"
+            )
+
+    async def _exchange(self, function: str, parameter: bytes | None = None) -> bytes:
+        """Caller holds the transaction lock. Register before either ATT write."""
+        self._ensure_ready()
+        future: asyncio.Future[bytes] = asyncio.get_running_loop().create_future()
+        self._pending = future
+        self._accept_result = False
+        try:
+            async with asyncio.timeout(self.timeout):
+                async with self._io_lock:
+                    self._ensure_ready()
+                    if parameter is not None:
+                        await self._transport.write_gatt_char(
+                            FUNCTION_PARAM, parameter, response=True
+                        )
+                        self._ensure_ready()
+                    self._accept_result = True
+                    await self._transport.write_gatt_char(
+                        FUNCTION, function.encode("ascii"), response=True
+                    )
+                    self._ensure_ready()
+                result = await future
+                self._ensure_ready()
+                return result
+        except asyncio.CancelledError:
+            self._invalidate(
+                ConnectionInvalidated(f"{function} cancelled after sending began")
+            )
+            await self._wait_cleanup()
+            raise
+        except TimeoutError as exc:
+            error = RpcTimeout(
+                f"{function} exceeded {self.timeout:g}s; reconnect before continuing"
+            )
+            self._invalidate(error)
+            await self._wait_cleanup()
+            raise error from exc
+        except ConnectionInvalidated:
+            await self._wait_cleanup()
+            raise
+        except Exception as exc:
+            failure = TransportError(f"Uncertain transport failure during {function}")
+            self._invalidate(failure)
+            await self._wait_cleanup()
+            raise failure from exc
+        finally:
+            self._pending = None
+            self._accept_result = False
+            if not future.done():
+                future.cancel()
+            elif not future.cancelled():
+                # Failure can occur during a GATT write before awaiting the result.
+                future.exception()
+
+    async def raw_rpc(self, function: str, parameter: bytes | None = None) -> bytes:
+        """Explicit experimental RPC; return uninterpreted FUNCTION_RESULT bytes.
+
+        A supplied parameter is written first, even if it is empty. No ACK
+        assumption or automatic retry is made. Arbitrary functions can change
+        camera state; callers must choose them deliberately.
+        """
+        validate_name(function)
+        if parameter is not None and not isinstance(parameter, bytes):
+            raise TypeError("Raw parameters must be bytes")
+        async with self._lock:
+            return await self._exchange(function, parameter)
+
+    async def read_raw(self, name: str) -> bytes:
+        validate_name(name)
+        return await self.raw_rpc(f"R_{name}")
+
+    async def write_raw(
+        self, name: str, payload: bytes, *, expected: bytes | None = None
+    ) -> RawWriteResult:
+        """Check ACK and optionally compare an exact raw readback."""
+        if expected is not None and not isinstance(expected, bytes):
+            raise TypeError("Expected raw readback must be bytes")
+
+        def check(actual: bytes) -> None:
+            if actual != expected:
+                raise VerificationError(name, expected, actual, actual)
+
+        return await self.write_checked(
+            name, payload, check if expected is not None else None
+        )
+
+    async def write_checked(
+        self, name: str, payload: bytes, check: Callable[[bytes], None] | None
+    ) -> RawWriteResult:
+        """Hold the lock across ACK and semantic readback checking."""
+        validate_name(name)
+        if not isinstance(payload, bytes):
+            raise TypeError("Raw parameters must be bytes")
+        async with self._lock:
+            ack = await self._exchange(f"W_{name}", payload)
+            if ack != b"\x00":
+                raise WriteRejected(name, ack)
+            readback = None
+            if check is not None:
+                readback = await self._exchange(f"R_{name}")
+                check(readback)
+            return RawWriteResult(ack, readback)
