@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 
-from vuepro.constants import FUNCTION, FUNCTION_PARAM, FUNCTION_RESULT
+from pyvuepro.constants import FUNCTION, FUNCTION_PARAM, FUNCTION_RESULT
 
 
 class MockBluetoothTransport:

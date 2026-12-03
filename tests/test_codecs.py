@@ -1,8 +1,8 @@
 import unittest
 
-from vuepro import DecodeError, Palette, Scene
-from vuepro import properties as p
-from vuepro.codecs import BooleanCodec, EnumCodec, IntegerCodec, TextCodec
+from pyvuepro import DecodeError, Palette, Scene
+from pyvuepro import properties as p
+from pyvuepro.codecs import BooleanCodec, EnumCodec, IntegerCodec, TextCodec
 
 
 class CodecTests(unittest.TestCase):
