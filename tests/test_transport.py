@@ -3,9 +3,9 @@ import unittest
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from vuepro import VuePro, scan
-from vuepro.constants import FUNCTION, FUNCTION_RESULT, SERVICE
-from vuepro.transport import BleakTransport
+from pyvuepro import VuePro, scan
+from pyvuepro.constants import FUNCTION, FUNCTION_RESULT, SERVICE
+from pyvuepro.transport import BleakTransport
 
 
 class BleakAdapterTests(unittest.IsolatedAsyncioTestCase):

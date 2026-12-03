@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "flir-vuepro"
+name = "pyvuepro"
 version = "0.1.0"
 description = "Typed, asynchronous FLIR Vue Pro BLE control"
 readme = "README.md"
@@ -14,15 +14,15 @@ ble = ["bleak>=1,<4"]
 dev = ["mypy>=1.13", "ruff>=0.9"]
 
 [tool.setuptools]
-packages = ["vuepro"]
+packages = ["pyvuepro"]
 
 [tool.setuptools.package-data]
-vuepro = ["py.typed"]
+pyvuepro = ["py.typed"]
 
 [tool.mypy]
 python_version = "3.11"
 strict = true
-files = ["vuepro"]
+files = ["pyvuepro"]
 
 [tool.ruff]
 target-version = "py311"

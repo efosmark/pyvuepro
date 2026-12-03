@@ -1,7 +1,7 @@
 import asyncio
 import unittest
 
-from vuepro import (
+from pyvuepro import (
     ConnectionInvalidated,
     DecodeError,
     Palette,
@@ -14,10 +14,10 @@ from vuepro import (
     VuePro,
     WriteRejected,
 )
-from vuepro import (
+from pyvuepro import (
     properties as p,
 )
-from vuepro.constants import (
+from pyvuepro.constants import (
     FUNCTION,
     FUNCTION_PARAM,
     FUNCTION_RESULT,

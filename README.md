@@ -1,4 +1,4 @@
-# FLIR Vue Pro Python control
+# pyvuepro
 
 An initial reusable Python 3.11+ BLE camera-control library. [PROTOCOL.md](PROTOCOL.md)
 is the protocol reference and records the ongoing hardware experiments. This
@@ -11,8 +11,8 @@ BLE controls settings; video comes from the separate HDMI capture setup.
 python -m pip install -e '.[ble,dev]'
 python -m unittest discover -v
 python -m mypy
-python -m ruff check vuepro tests
-python -m ruff format --check vuepro tests
+python -m ruff check pyvuepro tests
+python -m ruff format --check pyvuepro tests
 ```
 
 `pip install -e .` installs the core without Bleak. Unit tests use only the
@@ -22,11 +22,11 @@ one session per physical camera and disconnect the Android app first.
 
 ## Read settings
 
-Supply an address discovered with `await vuepro.scan()`; the library embeds no
+Supply an address discovered with `await pyvuepro.scan()`; the library embeds no
 camera address or serial number. Nothing in this README runs automatically.
 
 ```python
-from vuepro import VuePro, properties as p
+from pyvuepro import VuePro, properties as p
 
 async def inspect_camera(address: str) -> None:
     async with VuePro.connect(address) as camera:
@@ -48,7 +48,7 @@ cleanup operation. Each is configurable. No RPC runs during initialization.
 ## Explicit setting changes
 
 ```python
-from vuepro import Scene, Palette
+from pyvuepro import Scene, Palette
 
 # Inside an open camera context, when you intend to change these settings:
 await camera.set_scene(Scene.MANUAL)
