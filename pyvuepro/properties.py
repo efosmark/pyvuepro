@@ -145,15 +145,23 @@ IR_SCENE = Property(
     True,
     Evidence.VERIFIED,
     Evidence.VERIFIED,
-    "Manual and Linear observed; other scenes source-derived. Manual does not prove FFC suppression.",
+    "Manual and Linear observed; other scenes source-derived except for the reported Linear-to-Outdoor setter interaction. On VUE_PRO_V3.3.2, Linear-to-Outdoor releases IR_SCENE_LOCK, while reapplying Linear preserves it; other scene transitions uncharacterized. Same-value writes are sent without automatic lock restoration. Manual alone does not prove FFC suppression.",
+)
+IR_SCENE_LOCK = Property(
+    "IR_SCENE_LOCK",
+    BooleanCodec(),
+    True,
+    Evidence.VERIFIED,
+    Evidence.VERIFIED,
+    "Read/write False/True (00/01), ACK 00 and both readbacks hardware-verified on Vue Pro 436-0016-00 / VUE_PRO_V3.3.2. Lock preserves scene/ROI and visually prevents automatic intensity rescaling. Automatic FFC suppressed for approximately 60 minutes in locked Linear with ROI 100, versus earlier unlocked intervals near 240 seconds; unlock caused immediate audible shutter activation. All 12 setter interaction tests passed property readback: ROI writes (including same-value) and Linear-to-Outdoor release lock; reapplying Linear, brightness, contrast, DDE, ACE, SSO, digital zoom, and both flips preserve lock. Earlier palette and explicit FFC tests also preserved lock; FFC ACK does not confirm calibration completion. Configure scene, ROI, and imaging settings before locking; same-value writes are sent and no automatic lock restoration occurs. Untested setter/scene interactions, quantitative AGC behavior, temperature-triggered FFC, and power-cycle persistence remain uncharacterized.",
 )
 IR_COLOR_LUT = Property(
     "IR_COLOR_LUT",
     EnumCodec(Palette),
     True,
-    Evidence.SOURCE,
-    Evidence.SOURCE,
-    "Vue Pro UI choices; Ironbow read/write asymmetry requires hardware verification.",
+    Evidence.VERIFIED,
+    Evidence.VERIFIED,
+    "All nine Vue Pro palette values read/write hardware-verified on 436-0016-00 / VUE_PRO_V3.3.2: successful ACK, requested readback, visual confirmation. Ironbow uses Ironbow in both directions; Ironbow1 rejected with FF on that target. Other models/firmware unverified.",
 )
 IR_ROI = Property(
     "IR_ROI",
@@ -163,7 +171,7 @@ IR_ROI = Property(
     True,
     Evidence.VERIFIED,
     Evidence.VERIFIED,
-    "10/25/50/100 applied on hardware; 33/66/75 source-only. Zero is not an AGC lock.",
+    "10/25/50/100 applied on hardware; 33/66/75 source-only. Zero is not an AGC lock. On 436-0016-00 / VUE_PRO_V3.3.2, writing ROI, including its current value, implicitly disables IR_SCENE_LOCK; configure ROI before locking. Same-value writes are sent and the library never automatically re-enables the lock.",
 )
 TAU_BRIGHTNESS = Property(
     "TAU_BRIGHTNESS",
@@ -186,31 +194,32 @@ TAU_DDE = Property(
     IntegerCodec(1, signed=True, minimum=-20, maximum=100),
     True,
     Evidence.VERIFIED,
-    Evidence.SOURCE,
-    "Read 0 verified.",
+    Evidence.VERIFIED,
+    "Read/write -20, 0, 25, 50, 100 verified with semantic readback and restoration on Vue Pro 436-0016-00 / VUE_PRO_V3.3.2. Image-processing effects require scene-dependent characterization; other values/firmware unverified.",
 )
 TAU_ACE = Property(
     "TAU_ACE",
     IntegerCodec(1, signed=True, minimum=-8, maximum=8),
     True,
     Evidence.VERIFIED,
-    Evidence.SOURCE,
-    "Read 3 verified.",
+    Evidence.VERIFIED,
+    "Read/write -8, -4, 0, 4, 8 verified with semantic readback and restoration on Vue Pro 436-0016-00 / VUE_PRO_V3.3.2; earlier read 3 also verified. No apparent visual changes in Linear during testing; image-processing effects remain scene-dependent and uncharacterized. Other write values/firmware unverified.",
 )
 TAU_SSO = Property(
     "TAU_SSO",
     IntegerCodec(1, minimum=0, maximum=100),
     True,
     Evidence.VERIFIED,
-    Evidence.SOURCE,
-    "Read 7 verified.",
+    Evidence.VERIFIED,
+    "Read/write 0, 25, 50, 75, 100 verified with semantic readback and restoration on Vue Pro 436-0016-00 / VUE_PRO_V3.3.2; earlier read 7 also verified. No apparent visual changes in Linear during testing; image-processing effects remain scene-dependent and uncharacterized. Other write values/firmware unverified.",
 )
 IR_ZOOM = Property(
     "IR_ZOOM",
     IntegerCodec(2, choices=frozenset({100, 200, 400})),
     True,
-    Evidence.SOURCE,
-    Evidence.SOURCE,
+    Evidence.VERIFIED,
+    Evidence.VERIFIED,
+    "Read/write 100, 200, 400 verified with semantic readback, restoration, and visual zoom confirmation on Vue Pro 436-0016-00 / VUE_PRO_V3.3.2. Other models/firmware unverified.",
 )
 IR_GAIN = Property(
     "IR_GAIN",
@@ -229,15 +238,17 @@ FLIP_HORIZONTALLY = Property(
     "FLIP_HORIZONTALLY",
     BooleanCodec(),
     True,
-    Evidence.SOURCE,
-    Evidence.SOURCE,
+    Evidence.VERIFIED,
+    Evidence.VERIFIED,
+    "Read/write True and False verified with semantic readback, restoration, and visual orientation confirmation on Vue Pro 436-0016-00 / VUE_PRO_V3.3.2. Other models/firmware unverified.",
 )
 FLIP_VERTICALLY = Property(
     "FLIP_VERTICALLY",
     BooleanCodec(),
     True,
-    Evidence.SOURCE,
-    Evidence.SOURCE,
+    Evidence.VERIFIED,
+    Evidence.VERIFIED,
+    "Read/write True and False verified with semantic readback, restoration, and visual orientation confirmation on Vue Pro 436-0016-00 / VUE_PRO_V3.3.2. Other models/firmware unverified.",
 )
 
 # Vue Pro branch in application 2.2.4; firmware VUE_PRO_V3.3.2 / part
@@ -333,7 +344,8 @@ SNAPSHOT_TONE = Property(
 IR_DO_FFC = Action(
     "IR_DO_FFC",
     IntegerCodec(1, minimum=1, maximum=1),
-    notes="Source: performFFC. ACK is not proof of physical FFC completion or automatic FFC suppression in Manual.",
+    evidence=Evidence.VERIFIED,
+    notes="Hardware-verified on Vue Pro VUE_PRO_V3.3.2: three explicit commands each in Linear and Manual returned ACK 00 and produced audible physical shutter activations. Additional testing while scene-locked returned ACK 00 and subsequent IR_SCENE_LOCK readback remained enabled. ACK does not confirm physical calibration completion; automatic FFC suppression from Manual alone remains unverified. Other firmware/scenes unverified.",
 )
 SAVE_CUSTOM_SCENE = Action(
     "SAVE_CUSTOM_SCENE",

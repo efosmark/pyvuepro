@@ -96,7 +96,7 @@ class BooleanCodec:
 @dataclass(frozen=True)
 class EnumCodec(Generic[E]):
     enum_type: type[E]
-    # Source-derived asymmetry: Ironbow reads as Ironbow, writes as Ironbow1.
+    # Optional model-specific write names; decoding always uses semantic values.
     write_aliases: tuple[tuple[E, str], ...] = ()
 
     def encode(self, value: E) -> bytes:

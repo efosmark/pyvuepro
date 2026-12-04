@@ -83,7 +83,7 @@ class VuePro:
         self,
         transport: BluetoothTransport,
         *,
-        timeout: float = 5.0,
+        timeout: float = 15.0,
         settle_delay: float = 1.0,
         connect_timeout: float = 30.0,
         cleanup_timeout: float = 5.0,
@@ -105,7 +105,7 @@ class VuePro:
         cls,
         address: str,
         *,
-        timeout: float = 5.0,
+        timeout: float = 15.0,
         settle_delay: float = 1.0,
         connect_timeout: float = 30.0,
         cleanup_timeout: float = 5.0,
@@ -143,6 +143,12 @@ class VuePro:
 
         For properties marked may_reboot, verify=False retires the connection
         after ACK rather than leaving an unverified session in use.
+        On VUE_PRO_V3.3.2, writing IR_ROI (even its current value) implicitly
+        clears IR_SCENE_LOCK. Linear-to-Outdoor scene changes also release it;
+        reapplying Linear preserved it. See setter docstrings for tested cases.
+        Same-value writes are sent; this API never automatically restores lock.
+        Configure scene, ROI, and imaging settings before enabling scene lock.
+        Untested setter interactions and other scene transitions remain unknown.
         """
         if not prop.writable:
             raise ValueError(f"{prop.name} has no typed setter")
@@ -205,7 +211,12 @@ class VuePro:
         return ActionResult(action.name, result.ack, action.evidence)
 
     async def perform_ffc(self) -> ActionResult:
-        """Source-derived manual FFC command. Does not select a scene."""
+        """Explicit FFC; ACK does not confirm physical calibration completion.
+
+        On the tested Vue Pro, FFC is acknowledged while scene-locked and a
+        subsequent explicit lock readback remains True. This method returns
+        the ACK only; it does not query or change scene-lock state.
+        """
         return await self.execute(p.IR_DO_FFC, 1)
 
     async def save_custom_scene(self, slot: Literal[1, 2]) -> ActionResult:
@@ -237,7 +248,34 @@ class VuePro:
     async def set_scene(
         self, scene: Scene, *, verify: bool = True
     ) -> WriteResult[Scene]:
+        """Select a scene; changing scenes can release scene lock on VUE_PRO_V3.3.2.
+
+        Linear-to-Outdoor released the lock; reapplying Linear preserved it in
+        hardware tests. Other transitions remain uncharacterized. Same-value
+        writes are sent, with no automatic lock restoration. Configure scene,
+        ROI, and other imaging settings before enabling scene lock.
+        """
         return await self.write(p.IR_SCENE, scene, verify=verify)
+
+    async def get_scene_lock(self) -> bool:
+        """Read lock state; ROI writes and scene changes can clear it on tested firmware."""
+        return await self.read(p.IR_SCENE_LOCK)
+
+    async def set_scene_lock(
+        self, enabled: bool, *, verify: bool = True
+    ) -> WriteResult[bool]:
+        """Explicit scene locking; configure scene, ROI, and imaging settings first.
+
+        Visually prevents automatic intensity rescaling and suppresses automatic
+        FFC under tested conditions, without changing scene or ROI. ROI writes,
+        including same-value writes, unlock; Linear-to-Outdoor also unlocked,
+        while reapplying Linear preserved lock on VUE_PRO_V3.3.2. Brightness,
+        contrast, DDE/ACE/SSO, zoom, flips, palettes, and explicit FFC preserved
+        lock in reported tests. The library never automatically restores it.
+        Untested setters/transitions, temperature-triggered FFC, quantitative
+        AGC behavior, and power-cycle persistence remain uncharacterized.
+        """
+        return await self.write(p.IR_SCENE_LOCK, enabled, verify=verify)
 
     async def get_palette(self) -> Palette:
         return await self.read(p.IR_COLOR_LUT)
@@ -245,12 +283,19 @@ class VuePro:
     async def set_palette(
         self, palette: Palette, *, verify: bool = True
     ) -> WriteResult[Palette]:
+        """Set palette; scene lock was preserved in VUE_PRO_V3.3.2 hardware tests."""
         return await self.write(p.IR_COLOR_LUT, palette, verify=verify)
 
     async def get_roi(self) -> int:
         return await self.read(p.IR_ROI)
 
     async def set_roi(self, value: int, *, verify: bool = True) -> WriteResult[int]:
+        """Set ROI; even same-value writes disable scene lock on VUE_PRO_V3.3.2.
+
+        Same-value writes are sent. Verification reads ROI only; the library
+        never automatically re-enables the lock. Configure ROI before enabling
+        it, or call get_scene_lock() explicitly to inspect the firmware side effect.
+        """
         return await self.write(p.IR_ROI, value, verify=verify)
 
     async def get_brightness(self) -> int:
@@ -259,6 +304,7 @@ class VuePro:
     async def set_brightness(
         self, value: int, *, verify: bool = True
     ) -> WriteResult[int]:
+        """Set brightness; scene lock was preserved in VUE_PRO_V3.3.2 hardware tests."""
         return await self.write(p.TAU_BRIGHTNESS, value, verify=verify)
 
     async def get_contrast(self) -> int:
@@ -267,15 +313,19 @@ class VuePro:
     async def set_contrast(
         self, value: int, *, verify: bool = True
     ) -> WriteResult[int]:
+        """Set contrast; scene lock was preserved in VUE_PRO_V3.3.2 hardware tests."""
         return await self.write(p.TAU_CONTRAST, value, verify=verify)
 
     async def set_dde(self, value: int, *, verify: bool = True) -> WriteResult[int]:
+        """Set DDE; scene lock was preserved in VUE_PRO_V3.3.2 hardware tests."""
         return await self.write(p.TAU_DDE, value, verify=verify)
 
     async def set_ace(self, value: int, *, verify: bool = True) -> WriteResult[int]:
+        """Set ACE; scene lock was preserved in VUE_PRO_V3.3.2 hardware tests."""
         return await self.write(p.TAU_ACE, value, verify=verify)
 
     async def set_sso(self, value: int, *, verify: bool = True) -> WriteResult[int]:
+        """Set SSO; scene lock was preserved in VUE_PRO_V3.3.2 hardware tests."""
         return await self.write(p.TAU_SSO, value, verify=verify)
 
     async def set_led(self, enabled: bool, *, verify: bool = True) -> WriteResult[bool]:
@@ -298,6 +348,7 @@ class VuePro:
         return await self.read(p.IR_ZOOM)
 
     async def set_zoom(self, value: int, *, verify: bool = True) -> WriteResult[int]:
+        """Set digital zoom; scene lock was preserved in VUE_PRO_V3.3.2 hardware tests."""
         return await self.write(p.IR_ZOOM, value, verify=verify)
 
     async def get_gain(self) -> int:
@@ -310,6 +361,7 @@ class VuePro:
     async def set_flip_horizontally(
         self, enabled: bool, *, verify: bool = True
     ) -> WriteResult[bool]:
+        """Set horizontal flip; scene lock was preserved in VUE_PRO_V3.3.2 tests."""
         return await self.write(p.FLIP_HORIZONTALLY, enabled, verify=verify)
 
     async def get_flip_vertically(self) -> bool:
@@ -318,6 +370,7 @@ class VuePro:
     async def set_flip_vertically(
         self, enabled: bool, *, verify: bool = True
     ) -> WriteResult[bool]:
+        """Set vertical flip; scene lock was preserved in VUE_PRO_V3.3.2 tests."""
         return await self.write(p.FLIP_VERTICALLY, enabled, verify=verify)
 
     async def get_analog_video_format(self) -> AnalogVideoFormat:

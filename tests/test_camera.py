@@ -4,6 +4,7 @@ import unittest
 from pyvuepro import (
     ConnectionInvalidated,
     DecodeError,
+    Evidence,
     Palette,
     ProtocolError,
     RpcTimeout,
@@ -98,11 +99,70 @@ class CameraTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(parameters, [b"\xec", b"\xf8", b"\x64", b"\x01"])
 
-    async def test_palette_verifies_semantic_value(self):
-        result = await self.camera.set_palette(Palette.IRONBOW)
-        self.assertEqual(self.transport.writes[0], (FUNCTION_PARAM, b"Ironbow1", True))
-        self.assertEqual(result.readback, Palette.IRONBOW)
-        self.assertEqual(result.raw_readback, b"Ironbow")
+    async def test_hardware_verified_palettes_use_exact_names_and_readback(self):
+        for palette, wire in (
+            (Palette.WHITE_HOT, b"WhiteHot"),
+            (Palette.BLACK_HOT, b"BlackHot"),
+            (Palette.GREEN_HOT, b"GreenHot"),
+            (Palette.FUSION, b"Fusion"),
+            (Palette.IRONBOW, b"Ironbow"),
+            (Palette.LAVA, b"Lava"),
+            (Palette.ARCTIC, b"Arctic"),
+            (Palette.GREY_RED, b"GreyRed"),
+            (Palette.INST_ALERT, b"InstAlert"),
+        ):
+            with self.subTest(palette=palette):
+                self.transport.writes.clear()
+                result = await self.camera.set_palette(palette)
+                self.assertEqual(
+                    self.transport.writes,
+                    [
+                        (FUNCTION_PARAM, wire, True),
+                        (FUNCTION, b"W_IR_COLOR_LUT", True),
+                        (FUNCTION, b"R_IR_COLOR_LUT", True),
+                    ],
+                )
+                self.assertEqual(result.ack, b"\x00")
+                self.assertEqual(result.readback, palette)
+                self.assertEqual(result.raw_readback, wire)
+                self.assertTrue(result.verified)
+                self.assertEqual(await self.camera.get_palette(), palette)
+        self.assertIs(p.IR_COLOR_LUT.read_evidence, Evidence.VERIFIED)
+        self.assertIs(p.IR_COLOR_LUT.write_evidence, Evidence.VERIFIED)
+
+    async def test_target_rejects_raw_ironbow1_without_changing_palette(self):
+        with self.assertRaises(WriteRejected) as ctx:
+            await self.camera.write_raw(
+                "IR_COLOR_LUT", b"Ironbow1", expected=b"Ironbow"
+            )
+        self.assertEqual(ctx.exception.response, b"\xff")
+        self.assertEqual(self.functions(), [b"W_IR_COLOR_LUT"])
+        self.assertEqual(self.transport.values["IR_COLOR_LUT"], b"WhiteHot")
+        self.assertTrue(self.camera.rpc.is_valid)
+        self.assertEqual(await self.camera.get_palette(), Palette.WHITE_HOT)
+        self.assertTrue((await self.camera.set_palette(Palette.IRONBOW)).verified)
+
+    async def test_arctic_applied_before_verification_timeout_requires_reconnect(self):
+        self.camera.rpc.timeout = 0.01
+
+        async def omit_readback(uuid, payload):
+            if payload == b"R_IR_COLOR_LUT":
+                self.transport.auto_respond = False
+
+        self.transport.on_write = omit_readback
+        with self.assertRaises(RpcTimeout):
+            await self.camera.set_palette(Palette.ARCTIC)
+        self.assertEqual(self.transport.values["IR_COLOR_LUT"], b"Arctic")
+        self.assertEqual(self.functions(), [b"W_IR_COLOR_LUT", b"R_IR_COLOR_LUT"])
+        self.assertEqual(self.camera.rpc.state, SessionState.INVALID)
+        self.assertFalse(self.transport.is_connected)
+        with self.assertRaises(ConnectionInvalidated):
+            await self.camera.get_palette()
+        fresh = MockBluetoothTransport()
+        fresh.values["IR_COLOR_LUT"] = self.transport.values["IR_COLOR_LUT"]
+        async with VuePro(fresh, settle_delay=0) as camera:
+            self.assertIs(await camera.get_palette(), Palette.ARCTIC)
+        self.assertEqual(fresh.writes, [(FUNCTION, b"R_IR_COLOR_LUT", True)])
 
     async def test_identity_is_explicit_and_read_only(self):
         result = await self.camera.identity()

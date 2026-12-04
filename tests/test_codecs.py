@@ -1,4 +1,5 @@
 import unittest
+from enum import Enum
 
 from pyvuepro import DecodeError, Palette, Scene
 from pyvuepro import properties as p
@@ -61,14 +62,40 @@ class CodecTests(unittest.TestCase):
         with self.assertRaises(DecodeError):
             p.TAU_ACE.codec.decode(b"\x09")
 
-    def test_manual_and_palette_asymmetry(self):
+    def test_manual_and_verified_vue_pro_palette_names(self):
         self.assertEqual(EnumCodec(Scene).encode(Scene.MANUAL), b"Manual")
-        self.assertEqual(p.IR_COLOR_LUT.codec.encode(Palette.IRONBOW), b"Ironbow1")
-        self.assertEqual(p.IR_COLOR_LUT.codec.decode(b"Ironbow"), Palette.IRONBOW)
+        for palette, wire in (
+            (Palette.WHITE_HOT, b"WhiteHot"),
+            (Palette.BLACK_HOT, b"BlackHot"),
+            (Palette.GREEN_HOT, b"GreenHot"),
+            (Palette.FUSION, b"Fusion"),
+            (Palette.IRONBOW, b"Ironbow"),
+            (Palette.LAVA, b"Lava"),
+            (Palette.ARCTIC, b"Arctic"),
+            (Palette.GREY_RED, b"GreyRed"),
+            (Palette.INST_ALERT, b"InstAlert"),
+        ):
+            with self.subTest(palette=palette):
+                self.assertEqual(p.IR_COLOR_LUT.codec.encode(palette), wire)
+                self.assertEqual(p.IR_COLOR_LUT.codec.decode(wire), palette)
         with self.assertRaises(DecodeError):
             p.IR_COLOR_LUT.codec.decode(b"Ironbow1")
         with self.assertRaises(TypeError):
             EnumCodec(Scene).encode("Manual")
+
+    def test_generic_enum_write_alias_remains_model_specific(self):
+        class ModelSetting(str, Enum):
+            DEFAULT = "Default"
+            ALTERNATE = "Alternate"
+
+        plain = EnumCodec(ModelSetting)
+        aliased = EnumCodec(ModelSetting, ((ModelSetting.ALTERNATE, "AlternateWire"),))
+        self.assertEqual(plain.encode(ModelSetting.ALTERNATE), b"Alternate")
+        self.assertEqual(aliased.encode(ModelSetting.ALTERNATE), b"AlternateWire")
+        self.assertEqual(aliased.encode(ModelSetting.DEFAULT), b"Default")
+        self.assertEqual(aliased.decode(b"Alternate"), ModelSetting.ALTERNATE)
+        with self.assertRaises(DecodeError):
+            aliased.decode(b"AlternateWire")
 
     def test_text_strictness_and_upgrade_zero_exception(self):
         self.assertEqual(TextCodec().decode(b"Manual"), "Manual")
