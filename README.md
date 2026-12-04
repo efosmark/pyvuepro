@@ -1,13 +1,13 @@
 # pyvuepro
 
 An initial reusable Python 3.11+ BLE camera-control library. [PROTOCOL.md](PROTOCOL.md)
-is the protocol reference and records the ongoing hardware experiments. This
-implementation adds no new hardware evidence; all development checks use mocks.
+is the protocol reference and records the owner's ongoing hardware experiments.
+Development checks use mocks and do not contact the physical camera.
 BLE controls settings; video comes from the separate HDMI capture setup.
 
 The feature reference is FLIR UAS 2 Android 2.2.4, targeting Vue Pro firmware
-`VUE_PRO_V3.3.2`, part `436-0016-00` (non-RAD). This is the owner-specified
-target; the additions below are source-derived and have not been hardware-tested.
+`VUE_PRO_V3.3.2`, part `436-0016-00` (non-RAD). The evidence table below distinguishes
+the owner's hardware-verified results from source-derived functionality.
 The library performs no automatic identity checks or state-changing tests.
 
 ## Installation and checks
@@ -46,9 +46,38 @@ async def inspect_camera(address: str) -> None:
 ```
 
 `VuePro.connect(...)` returns an unopened async context manager. Defaults are a
-5-second deadline per RPC (including GATT writes), a 1-second settling delay
+15-second deadline per RPC (including GATT writes), a 1-second settling delay
 after subscriptions, a 30-second setup deadline, and a 5-second deadline per
 cleanup operation. Each is configurable. No RPC runs during initialization.
+For example, `VuePro.connect(address, timeout=30.0)` changes the RPC deadline.
+An ordinary verified setter has separate write and verification-read deadlines.
+
+## Optional RPC debug logging
+
+The library uses the standard `pyvuepro.rpc` logger at DEBUG level and installs
+no handlers or global logging configuration. To opt in without enabling verbose
+Bluetooth backend logs:
+
+```python
+import logging
+
+logger = logging.getLogger("pyvuepro.rpc")
+logger.setLevel(logging.DEBUG)
+logger.addHandler(logging.StreamHandler())
+```
+
+Records include function names, known setting/action payloads and responses as
+hex, and monotonic elapsed time per RPC. Timeout, cancellation, invalidation,
+and transport failures are also recorded. Elapsed times cover the wire exchange
+through response/failure detection, excluding queue wait and failure cleanup;
+write/readback pairs produce separate RPC records. A logged response records
+wire completion, independently of semantic readback verification.
+
+Identity responses, DATETIME (including timezone), and unknown/experimental
+payloads remain `<redacted>` even at DEBUG. Device names/addresses and backend
+exception messages are not logged by this logger. Functions and elapsed times
+remain visible for redacted RPCs. Normal application logging levels produce no
+RPC diagnostics; logging does not trigger camera queries or retries.
 
 ## Optional Bluetooth keepalive
 
@@ -125,13 +154,84 @@ response raises `DecodeError` with its original bytes.
 
 Use `camera.read(property)` and `camera.write(property, value)` for the generic
 typed API. Every existing writable setting has symmetric convenience helpers:
-`get_`/`set_scene`, `palette`, `roi`, `brightness`, `contrast`, `dde`, `ace`,
+`get_`/`set_scene`, `scene_lock`, `palette`, `roi`, `brightness`, `contrast`, `dde`, `ace`,
 `sso`, `led`, `zoom`, `flip_horizontally`, and `flip_vertically`. Zoom uses
 100/200/400 for 1x/2x/4x. The registry enforces signedness, length, range, and
 write choices. Identity and SD properties remain read-only; clock writes remain
 raw-only. `get_gain()` preserves the earlier verified read, but gain writes
 remain raw-only because the app's gain capability excludes this non-RAD target.
 Typed ROI writes accept 10, 25, 33, 50, 66, 75, and 100; zero is not an AGC lock.
+
+## Scene locking
+
+`IR_SCENE_LOCK` is now a hardware-verified standalone Boolean property on Vue Pro
+**436-0016-00 / VUE_PRO_V3.3.2**. Read/write values `00` (unlocked) and `01`
+(locked), successful ACK `00`, and both readbacks were verified. Use the typed
+helpers for explicit control inside an open camera context:
+
+```python
+from pyvuepro import Scene
+
+# Configure the desired scene, ROI, and other imaging parameters before locking.
+await camera.set_scene(Scene.LINEAR)  # Scene changes can release an existing lock.
+await camera.set_roi(100)  # Unlocks even when ROI is already 100.
+# Apply any other desired imaging settings here, before enabling the lock.
+locked = await camera.get_scene_lock()
+result = await camera.set_scene_lock(True)
+assert result.verified and result.readback is True
+# To unlock explicitly: await camera.set_scene_lock(False)
+```
+
+The setter uses the existing Boolean codec, serialized RPC path, and default
+semantic readback verification. `verify=False` requests ACK-only control. It
+preserves the selected scene and ROI; it does not select Linear or change ROI
+on your behalf. Connection setup and close never automatically enable or
+disable scene locking.
+
+**Configure scene, ROI, and other imaging parameters before enabling scene
+lock.** Hardware testing confirmed that writing ROI implicitly disables the
+lock, even when writing its existing value. **Changing scenes can also release
+the lock:** Linear → Outdoor did so, while reapplying Linear preserved it.
+Other scene transitions are uncharacterized. The library sends same-value
+writes and never automatically restores scene lock after ROI or scene writes,
+preserving native firmware semantics. ROI verification reads ROI only; call
+`get_scene_lock()` explicitly to inspect the lock state.
+
+The owner completed 12 setter interaction tests on **VUE_PRO_V3.3.2**, all
+succeeding with verified property readback:
+
+| Operation | Observed scene-lock effect |
+| --- | --- |
+| IR_ROI, including the existing value | Releases lock |
+| IR_SCENE: Linear → Outdoor | Releases lock |
+| IR_SCENE: reapply Linear | Preserves lock |
+| Brightness, contrast, DDE, ACE, SSO | Preserve lock |
+| Digital zoom, horizontal flip, vertical flip | Preserve lock |
+
+Previous tests also confirmed that palette changes and explicit FFC commands
+preserve lock. These findings cover the reported test conditions; they do not
+establish every possible value/transition or behavior on other firmware.
+
+Visual inspection confirmed that enabling scene lock prevents automatic
+intensity rescaling when the thermal scene changes. This is a qualitative
+hardware observation; the quantitative transfer function and fixed sensor
+gain/offset remain uncharacterized.
+
+**Scene locking suppressed automatic FFC for approximately 60 minutes in the
+tested Linear scene with ROI 100.** Under previously observed unlocked
+conditions, automatic FFC occurred approximately every 240 seconds. Unlocking
+immediately produced an audible shutter activation. This is verification under
+the tested conditions, not a guarantee of indefinite suppression.
+
+Explicit `IR_DO_FFC` while locked returned ACK `00`; a subsequent lock readback
+confirmed the lock remained enabled. `perform_ffc()` itself returns the ACK
+without adding that lock read. This observation does not establish physical
+calibration completion. Temperature-triggered FFC behavior, quantitative AGC
+behavior, persistence across power cycles, untested setter interactions, and
+other scene transitions remain to be independently characterized. The app's
+exclusion of Scene Lock from Vue Pro PWM choices
+remains a source observation; the standalone RPC is independently verified,
+and PWM scene-lock mapping support remains unverified.
 
 ## Capture, output, and recording
 
@@ -199,7 +299,9 @@ requests ACK-only control when that is appropriate. Neither status nor ACK
 proves a file was saved. No Vue Pro `RECORD_SNAPSHOT` operation is assumed.
 
 `perform_ffc()` and `save_custom_scene(slot)` return `ActionResult`, containing
-the ACK and source evidence. They do not issue nonexistent readback requests,
+the ACK and action evidence. Explicit FFC is hardware-verified in Linear and
+Manual on VUE_PRO_V3.3.2; custom scene saving remains source-derived.
+They do not issue nonexistent readback requests,
 select a scene, or claim physical FFC completion or saved-scene persistence.
 All 14 official scene modes and the additional verified `Scene.MANUAL` remain
 available. Manual does not prove automatic FFC is suppressed.
@@ -322,19 +424,86 @@ or model compatibility. Read the notes and PROTOCOL.md for the actual scope.
 | RPC and GATT identifiers | Hardware verified in PROTOCOL.md; implementation tested against mocks |
 | Manual scene, brightness, contrast | Hardware verified for documented values; bounds source-derived |
 | ROI | 10/25/50/100 applied on hardware; 33/66/75 source-derived; ACK alone insufficient |
-| DDE/ACE/SSO | Documented reads verified; setters source-derived |
-| Palettes and most scenes | Source-derived; Ironbow writes `Ironbow1`, reads `Ironbow`; asymmetry unverified on hardware |
+| DDE/ACE/SSO | Tested values below hardware-verified for writes, semantic readback, and restoration; image-processing effects remain scene-dependent |
+| Palettes | All nine read/write hardware-verified on 436-0016-00 / VUE_PRO_V3.3.2, with successful ACKs, requested readbacks, and visual confirmation |
+| Most scenes | Source-derived; Manual and Linear have documented hardware observations |
 | LED | Hardware toggle verified |
-| Identity, SD data, zoom, image flips | Source-derived; SD free-space units unverified |
+| Zoom and image flips | Tested values below hardware-verified for writes/readbacks/restoration, with visual zoom and orientation confirmation |
+| Identity and SD data | Source-derived; SD free-space units unverified |
 | Capture modes, recording, formats, periods/framerates, tones | Source-derived; no new hardware tests |
-| Manual FFC and saving custom scenes | Source-derived ACK-only actions; completion/persistence unverified |
-| Fixed sensor gain/offset, disabled automatic FFC, `IR_SCENE_LOCK` RPC | Unproven hypotheses; no guarantees or typed operations |
+| Explicit manual FFC | Hardware-verified in Linear and Manual on VUE_PRO_V3.3.2: ACK `00` plus audible physical shutter activation; ACK alone does not confirm calibration completion |
+| Scene locking | Boolean reads/writes and qualitative intensity-rescaling suppression verified on 436-0016-00 / VUE_PRO_V3.3.2; automatic FFC suppressed for approximately 60 minutes in locked Linear / ROI 100; ROI writes (including same-value) and Linear → Outdoor release lock; tested preserving operations listed above |
+| Saving custom scenes | Source-derived ACK-only action; persistence unverified |
+| Fixed sensor gain/offset, quantitative AGC transfer function, automatic FFC suppression from Manual alone | Unverified; qualitative intensity-rescaling suppression with scene lock does not establish these behaviors |
+
+The owner completed 22 setter tests on Vue Pro **436-0016-00 / VUE_PRO_V3.3.2**,
+all passing semantic readback and restoration of original values:
+
+| Property | Hardware-verified tested values |
+| --- | --- |
+| IR_ZOOM | 100, 200, 400 |
+| TAU_DDE | -20, 0, 25, 50, 100 |
+| TAU_ACE | -8, -4, 0, 4, 8 |
+| TAU_SSO | 0, 25, 50, 75, 100 |
+| FLIP_HORIZONTALLY | True, False |
+| FLIP_VERTICALLY | True, False |
+
+Visual inspection confirmed zoom and orientation changes. ACE and SSO showed
+no apparent visual changes in Linear mode during these tests. Their parameter
+writes/readbacks are verified; image-processing effects remain scene-dependent
+and need further characterization. This report does not establish a visual DDE
+effect or validate untested intermediate values or other firmware/models.
+
+Combined write-plus-verification latency ranged from **1.295 to 3.366 seconds**,
+with many measurements near **2.767 seconds**. These observations are not a
+guaranteed latency bound and do not identify a cause for the timing pattern.
+The configurable 15-second RPC deadline and existing failure handling remain
+unchanged; the debug logger reports each constituent RPC separately.
+
+For the tested Vue Pro part/firmware, `Palette.IRONBOW` writes ASCII `Ironbow`
+and reads back ASCII `Ironbow`. The owner measured ACK `00` and confirmed the
+palette on HDMI; ASCII `Ironbow1` was rejected with `FF`. All nine palettes
+(WhiteHot, BlackHot, GreenHot, Fusion, Ironbow, Lava, Arctic, GreyRed, InstAlert)
+are now verified for reading and writing, with successful ACKs, requested
+readbacks, and visual confirmation. The owner reports that Ironbow
+selection in the official Android app fails to change the palette as well.
+This corrects the earlier source-derived write alias. Generic `EnumCodec` alias
+support remains available for future model-specific use; the results do not
+establish whether `Ironbow1` is accepted on other camera families or firmware.
+
+An earlier Arctic write applied at the camera, but its verification read timed
+out with the former five-second RPC deadline. Reconnection confirmed Arctic
+was applied; a subsequent complete nine-palette test succeeded. The default
+RPC timeout is now 15 seconds to allow more time for responses. This does not
+turn a timeout into success: the session is still invalidated, and a new
+connection is required before reading back or issuing further commands. Writes
+are never automatically replayed after a verification failure.
+
+The owner executed three explicit FFC commands in each scene on Vue Pro
+**VUE_PRO_V3.3.2**. All six returned ACK `00` and produced audible physical
+shutter activations:
+
+| Scene | RPC completion latency (seconds) |
+| --- | --- |
+| Linear | 0.426, 0.648, 0.113 |
+| Manual | 0.765, 0.496, 0.739 |
+
+Explicit FFC works in both Linear and Manual. These timings describe RPC
+completion, and an acknowledgement must not be interpreted as confirmation
+that physical calibration has completed. The audible activations were separate
+physical observations. **Automatic FFC suppression in Manual remains unverified.**
+Other scenes/firmware and physical calibration completion timing remain
+uncharacterized. A separate test while scene-locked now confirms ACK `00` with
+the lock retained on subsequent readback; the six timings above do not measure
+that locked case or establish physical calibration completion.
 
 Manual mode does not establish fixed radiometric calibration or suppression of
 automatic FFC. No hardware integration tests run by default. PWM configuration
-remains deferred: mappings appear global per function, and PWM palette writes
-use different source-derived encoding from direct palette writes. The Vue Pro
-PWM function list explicitly excludes `IR_SCENE_LOCK`; it stays experimental.
+remains deferred: mappings appear global per function, and the app's PWM/direct
+palette setters use different source-derived name accessors. Direct-palette
+hardware verification does not establish PWM encoding. The Vue Pro
+PWM function list explicitly excludes `IR_SCENE_LOCK`; PWM scene-lock support
+remains unverified despite the independently verified standalone property.
 The app's TCP capability excludes Vue Pro, so USB Ethernet is deferred. CLI,
 general model capability detection, and radiometry also remain deferred.
 

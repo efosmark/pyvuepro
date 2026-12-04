@@ -1,4 +1,8 @@
-"""An in-memory GATT peer. Never imports Bleak or accesses Bluetooth."""
+"""An in-memory GATT peer. Never imports Bleak or accesses Bluetooth.
+
+Palette rejection models the reported Vue Pro 436-0016-00 / VUE_PRO_V3.3.2
+behavior only; it does not establish behavior on other models or firmware.
+"""
 
 import asyncio
 from collections.abc import Awaitable, Callable
@@ -17,6 +21,7 @@ class MockBluetoothTransport:
         self.disconnect_count = 0
         self.values = {
             "IR_SCENE": b"Linear",
+            "IR_SCENE_LOCK": b"\x00",
             "IR_ROI": b"\x0a",
             "TAU_BRIGHTNESS": b"\x00\x20",
             "TAU_CONTRAST": b"\x20",
@@ -97,12 +102,11 @@ class MockBluetoothTransport:
             function = payload.decode("ascii")
             if function.startswith("W_"):
                 name = function[2:]
-                if self.ack == b"\x00":
-                    value = self.coerce.get(name, self.parameter)
-                    if name == "IR_COLOR_LUT" and value == b"Ironbow1":
-                        value = b"Ironbow"
-                    self.values[name] = value
                 result = self.ack
+                if name == "IR_COLOR_LUT" and self.parameter == b"Ironbow1":
+                    result = b"\xff"
+                if result == b"\x00":
+                    self.values[name] = self.coerce.get(name, self.parameter)
             else:
                 result = self.values[function[2:]]
             # Synchronous indication before ATT completion exercises registration.

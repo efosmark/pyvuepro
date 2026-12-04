@@ -144,6 +144,8 @@ class CaptureControlTests(unittest.IsolatedAsyncioTestCase):
         )
         for result in (ffc, one, two):
             self.assertEqual(result.ack, b"\x00")
+        self.assertIs(ffc.evidence, Evidence.VERIFIED)
+        for result in (one, two):
             self.assertIs(result.evidence, Evidence.SOURCE)
         self.assertEqual(self.transport.values["IR_SCENE"], b"Linear")
 
@@ -543,7 +545,7 @@ class CaptureControlTests(unittest.IsolatedAsyncioTestCase):
             await transaction.read_raw("IR_ROI")
         self.assertEqual(await self.camera.get_roi(), 10)
 
-    def test_new_properties_actions_and_policies_do_not_claim_hardware_evidence(self):
+    def test_property_and_action_evidence_respects_hardware_validation(self):
         for prop in (
             p.ANALOG_VIDEO_TYPE,
             p.STILL_FILE_TYPE,
@@ -561,6 +563,6 @@ class CaptureControlTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(prop.read_evidence, Evidence.SOURCE)
             if prop.writable:
                 self.assertIs(prop.write_evidence, Evidence.SOURCE)
-        self.assertIs(p.IR_DO_FFC.evidence, Evidence.SOURCE)
+        self.assertIs(p.IR_DO_FFC.evidence, Evidence.VERIFIED)
         self.assertIs(p.SAVE_CUSTOM_SCENE.evidence, Evidence.SOURCE)
         self.assertFalse(p.IR_GAIN.writable)

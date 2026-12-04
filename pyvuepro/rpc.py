@@ -1,6 +1,7 @@
 """Serialized, fail-closed RPC sessions for a protocol without request IDs."""
 
 import asyncio
+import logging
 import math
 import re
 from collections.abc import AsyncIterator, Callable
@@ -23,6 +24,49 @@ from .errors import (
 from .transport import BluetoothTransport
 
 _NAME = re.compile(r"[A-Z][A-Z0-9_]*\Z", re.ASCII)
+_LOGGER = logging.getLogger(__name__)
+# Only known setting/action values are safe to print. Identity, clock/location,
+# and experimental payloads stay redacted even when this logger is set to DEBUG.
+_DEBUG_VALUE_NAMES = frozenset(
+    {
+        "IR_SCENE",
+        "IR_SCENE_LOCK",
+        "IR_COLOR_LUT",
+        "IR_ROI",
+        "TAU_DDE",
+        "TAU_ACE",
+        "TAU_SSO",
+        "TAU_BRIGHTNESS",
+        "TAU_CONTRAST",
+        "IR_ZOOM",
+        "IR_GAIN",
+        "LED_ENABLED",
+        "FLIP_HORIZONTALLY",
+        "FLIP_VERTICALLY",
+        "ANALOG_VIDEO_TYPE",
+        "STILL_FILE_TYPE",
+        "IR_VIDEO_FILE_TYPE",
+        "RECORD_STATUS",
+        "RECORD_MODE",
+        "STILL_PERIOD",
+        "TIMELAPSE_PERIOD",
+        "PLAYBACK_FRAMERATE",
+        "RECORD_STATE_TONE",
+        "SNAPSHOT_TONE",
+        "SD1_CARD_PRESENT",
+        "FREE_SD1_SPACE",
+        "IR_DO_FFC",
+        "SAVE_CUSTOM_SCENE",
+    }
+)
+
+
+def _debug_payload(function: str, payload: bytes | None) -> str:
+    if payload is None:
+        return "<none>"
+    if function.startswith(("R_", "W_")) and function[2:] in _DEBUG_VALUE_NAMES:
+        return payload.hex(" ")
+    return "<redacted>"
 
 
 def validate_name(name: str) -> None:
@@ -64,7 +108,7 @@ class RpcSession:
         self,
         transport: BluetoothTransport,
         *,
-        timeout: float = 5.0,
+        timeout: float = 15.0,
         settle_delay: float = 1.0,
         connect_timeout: float = 30.0,
         cleanup_timeout: float = 5.0,
@@ -320,7 +364,14 @@ class RpcSession:
         future: asyncio.Future[bytes] = asyncio.get_running_loop().create_future()
         self._pending = future
         self._accept_result = False
+        started = monotonic()
         try:
+            if _LOGGER.isEnabledFor(logging.DEBUG):
+                _LOGGER.debug(
+                    "RPC %s request payload=%s",
+                    function,
+                    _debug_payload(function, parameter),
+                )
             async with asyncio.timeout(self.timeout):
                 async with self._io_lock:
                     self._ensure_ready()
@@ -339,14 +390,27 @@ class RpcSession:
                 # A completed wire exchange, independent of typed value decoding
                 # or write application, proves recent command-channel activity.
                 self._last_rpc_at = monotonic()
+                if _LOGGER.isEnabledFor(logging.DEBUG):
+                    _LOGGER.debug(
+                        "RPC %s response=%s elapsed=%.3fs",
+                        function,
+                        _debug_payload(function, result),
+                        self._last_rpc_at - started,
+                    )
                 return result
         except asyncio.CancelledError:
+            _LOGGER.debug(
+                "RPC %s cancelled elapsed=%.3fs", function, monotonic() - started
+            )
             self._invalidate(
                 ConnectionInvalidated(f"{function} cancelled after sending began")
             )
             await self._wait_cleanup()
             raise
         except TimeoutError as exc:
+            _LOGGER.debug(
+                "RPC %s timeout elapsed=%.3fs", function, monotonic() - started
+            )
             error = RpcTimeout(
                 f"{function} exceeded {self.timeout:g}s; reconnect before continuing"
             )
@@ -354,9 +418,19 @@ class RpcSession:
             await self._wait_cleanup()
             raise error from exc
         except ConnectionInvalidated:
+            _LOGGER.debug(
+                "RPC %s invalidated elapsed=%.3fs", function, monotonic() - started
+            )
             await self._wait_cleanup()
             raise
         except Exception as exc:
+            # Exception messages from Bluetooth backends can contain addresses.
+            _LOGGER.debug(
+                "RPC %s transport failure (%s) elapsed=%.3fs",
+                function,
+                type(exc).__name__,
+                monotonic() - started,
+            )
             failure = TransportError(f"Uncertain transport failure during {function}")
             self._invalidate(failure)
             await self._wait_cleanup()
