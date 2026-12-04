@@ -21,6 +21,20 @@ class TransportError(ConnectionInvalidated):
     """An uncertain Bluetooth failure invalidated the session."""
 
 
+class ReconnectRequired(ConnectionInvalidated):
+    """An acknowledged configuration change deliberately retired this session."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        super().__init__(
+            f"{name} acknowledged; reconnect and read back before continuing"
+        )
+
+
+class RecordingInProgress(VueProError):
+    """Stop recording explicitly before changing capture configuration."""
+
+
 class DecodeError(VueProError, ValueError):
     def __init__(self, message: str, payload: bytes) -> None:
         self.payload = payload

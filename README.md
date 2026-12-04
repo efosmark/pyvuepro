@@ -5,6 +5,11 @@ is the protocol reference and records the ongoing hardware experiments. This
 implementation adds no new hardware evidence; all development checks use mocks.
 BLE controls settings; video comes from the separate HDMI capture setup.
 
+The feature reference is FLIR UAS 2 Android 2.2.4, targeting Vue Pro firmware
+`VUE_PRO_V3.3.2`, part `436-0016-00` (non-RAD). This is the owner-specified
+target; the additions below are source-derived and have not been hardware-tested.
+The library performs no automatic identity checks or state-changing tests.
+
 ## Installation and checks
 
 ```sh
@@ -78,12 +83,133 @@ with the requested value, actual value, and raw payload. A malformed typed
 response raises `DecodeError` with its original bytes.
 
 Use `camera.read(property)` and `camera.write(property, value)` for the generic
-typed API. The initial registry includes identity, clock reads, SD card status
-and free space, scene, palette, ROI, brightness, contrast, DDE/ACE/SSO, zoom,
-gain reads, LED, and image flips. It enforces signedness, length, range, and
-write choices. Gain writes and clock writes remain available only through raw
-access. Typed ROI writes accept 10, 25, 33, 50, 66, 75, and 100; zero is not
-exposed as an AGC lock.
+typed API. Every existing writable setting has symmetric convenience helpers:
+`get_`/`set_scene`, `palette`, `roi`, `brightness`, `contrast`, `dde`, `ace`,
+`sso`, `led`, `zoom`, `flip_horizontally`, and `flip_vertically`. Zoom uses
+100/200/400 for 1x/2x/4x. The registry enforces signedness, length, range, and
+write choices. Identity and SD properties remain read-only; clock writes remain
+raw-only. `get_gain()` preserves the earlier verified read, but gain writes
+remain raw-only because the app's gain capability excludes this non-RAD target.
+Typed ROI writes accept 10, 25, 33, 50, 66, 75, and 100; zero is not an AGC lock.
+
+## Capture, output, and recording
+
+The following API is source-derived from the Vue Pro app branch. Each setting
+below has a matching `get_...()` method; `set_capture_mode()` returns a
+`CaptureModeResult` describing its component writes.
+
+```python
+from pyvuepro import AnalogVideoFormat, CaptureMode, IRVideoFormat, PhotoFormat
+
+# Explicit changes inside an open context, with recording already stopped:
+await camera.set_analog_video_format(AnalogVideoFormat.PAL)  # or NTSC
+await camera.set_photo_format(PhotoFormat.JPEG)             # JPEG, FFF, TIFF
+await camera.set_ir_video_format(IRVideoFormat.H264)        # MJPEG, H264, TIFF
+await camera.set_capture_mode(CaptureMode.MULTIPLE, still_period=5)
+await camera.set_timelapse_period(2)    # 1..60 seconds
+await camera.set_playback_framerate(30) # 1..60 frames/s
+await camera.set_recording_tone(True)
+await camera.set_snapshot_tone(False)
+
+# These are separate, explicit operations:
+await camera.perform_ffc()
+await camera.save_custom_scene(1)       # 1 or 2; overwrites that slot
+await camera.start_recording()
+await camera.stop_recording()
+```
+
+These snippets are independent usage examples, not an automatic hardware test
+or a guaranteed sequence across a camera reboot. Analog format selection may
+disrupt capture. The app also queues FFC after analog selection; the library
+keeps FFC explicit because that side effect has not been shown necessary.
+FFF format selection does not establish radiometric capability on this target.
+
+The Single/Multiple distinction was traced through both settings and dashboard
+source before implementing `CaptureMode`:
+
+| CaptureMode | RecordingMode / wire value | STILL_PERIOD |
+| --- | --- | --- |
+| SINGLE | PERIODIC / `PERIODIC_STILL` | 0 |
+| MULTIPLE | PERIODIC / `PERIODIC_STILL` | 1..60 seconds; default 1 |
+| TIMELAPSE | TIMELAPSE / `TIMELAPSE` | Unchanged |
+| VIDEO | REALTIME_VIDEO / `REALTIME_VIDEO` | Unchanged |
+
+`get_recording_mode()` / `set_recording_mode(RecordingMode...)` expose the
+underlying three wire modes. `get_capture_mode()` reads the period when needed.
+`set_still_period(0)` selects Single semantics while already in PERIODIC mode;
+1..60 selects Multiple. The high-level setter verifies the period before any
+necessary RECORD_MODE write and skips that mode write if already in the right
+wire mode. Time Lapse and Video leave period/framerate settings unchanged.
+These choices follow source-derived behavior, not new hardware observations.
+
+Photo/video formats, recording mode, still/timelapse periods, and playback
+framerate require STOPPED. The typed API checks RECORD_STATUS under the same
+transaction lock and raises `RecordingInProgress` if recording is active. It
+never stops or starts recording as a side effect. Composite changes hold that
+lock across all RPCs; camera-side state can still change independently. A later
+failure can leave earlier writes applied; no rollback or replay occurs.
+
+`get_recording_status()` returns `RecordingStatus.STOPPED` or `STARTED`.
+`start_recording()` and `stop_recording()` send explicit 1/0 commands rather
+than toggling cached state. Both verify readback by default. In Single mode a
+completed capture may already read STOPPED; strict verification reports a
+`VerificationError` without retrying. `start_recording(verify=False)` explicitly
+requests ACK-only control when that is appropriate. Neither status nor ACK
+proves a file was saved. No Vue Pro `RECORD_SNAPSHOT` operation is assumed.
+
+`perform_ffc()` and `save_custom_scene(slot)` return `ActionResult`, containing
+the ACK and source evidence. They do not issue nonexistent readback requests,
+select a scene, or claim physical FFC completion or saved-scene persistence.
+All 14 official scene modes and the additional verified `Scene.MANUAL` remain
+available. Manual does not prove automatic FFC is suppressed.
+
+## Reboot-prone configuration
+
+`set_recording_mode()`, `set_ir_video_format()`, and `set_capture_mode()` accept
+`reboot_policy=RebootPolicy.VERIFY` by default. This preserves strict ACK and
+readback handling: a timeout/disconnect is an error and invalidates the session.
+Reboot conditions/timing on VUE_PRO_V3.3.2 remain unverified; successful immediate
+readback does not establish that a delayed reboot will never occur.
+
+To deliberately retire the connection after an acknowledged write:
+
+```python
+from pyvuepro import IRVideoFormat, RebootPolicy
+
+result = await camera.set_ir_video_format(
+    IRVideoFormat.H264,
+    reboot_policy=RebootPolicy.RECONNECT_AFTER_ACK,
+)
+assert result.reconnect_required and not result.verified
+# Leave this context. Once the camera is available, open a fresh context and
+# explicitly read get_ir_video_format() to verify application. Never replay it.
+```
+
+This policy still requires successful ATT completion and exactly `00`. It then
+invalidates and disconnects the session while holding the transaction lock,
+skips readback, and returns an unverified result. Subsequent calls on that
+session raise `ReconnectRequired`. A disconnect before the transaction completes
+is still an ambiguous failure, even if an ACK arrived before ATT completion.
+There is no timeout-as-success behavior, automatic reconnect, or write replay.
+For composite capture changes the period is verified before the mode write;
+the policy retires the session only when a mode write was necessary.
+
+The generic `write(p.RECORD_MODE, ..., verify=False)` and corresponding video
+property also retire the session after ACK, using `Property.may_reboot` metadata.
+Ordinary settings with `verify=False` keep the existing ACK-only behavior.
+Raw access remains explicitly uninterpreted and does not apply typed property
+guards or reboot policy; callers must manage those workflows themselves.
+
+## SD card information
+
+`get_sd_card_present()` returns a bool. `get_available_capacity()` returns the
+exact unsigned 64-bit free-space integer (first eight little-endian bytes).
+The app interprets this as bytes; those units remain source-derived rather
+than hardware-verified. `get_sd_card_status()` reads status and capacity under
+one lock and returns `SDCardStatus(present, available_bytes)`. An absent card
+has `available_bytes=None` and skips the free-space read; a present card with
+zero available bytes remains distinct. The pair is not a camera-side atomic
+snapshot, and no total-card-capacity property is implied.
 
 ## Connection and failure behavior
 
@@ -127,10 +253,10 @@ raw = await camera.raw_rpc("R_IR_ROI")
 optionally verifies exact bytes. Raw writes default to ACK checking only,
 because unknown properties may not support reads or may use asymmetric
 encodings. Empty parameters are supported. Raw functions and properties are
-explicit caller choices and can change camera state. Destructive and
-model-dependent actions have no normal typed methods. An intentional FFC can
-use the source-derived `write_raw("IR_DO_FFC", b"\x01")`; it is never a side
-effect of another operation.
+explicit caller choices and can change camera state. Destructive and unsupported
+model-dependent actions have no normal typed methods. Prefer `perform_ffc()`
+and `save_custom_scene()` for the source-derived actions now implemented;
+`write_raw("IR_DO_FFC", b"\x01")` remains available for deliberate experiments.
 
 `camera.rpc.changes` contains `ChangeEvent(payload, property_name)` objects.
 Names are parsed only when valid ASCII identifiers; malformed events retain
@@ -144,7 +270,8 @@ applications should stop consumers when closing the camera.
 
 ## Evidence and scope
 
-Registry entries expose `read_evidence`, `write_evidence`, and `notes`.
+Registry entries expose `read_evidence`, `write_evidence`, `notes`, `may_reboot`,
+and `requires_stopped`. Actions expose their own `evidence` and `notes`.
 `Evidence.VERIFIED` means that operation was observed for at least one value
 on the owner's camera; it does not establish all values, firmware versions,
 or model compatibility. Read the notes and PROTOCOL.md for the actual scope.
@@ -158,12 +285,17 @@ or model compatibility. Read the notes and PROTOCOL.md for the actual scope.
 | Palettes and most scenes | Source-derived; Ironbow writes `Ironbow1`, reads `Ironbow`; asymmetry unverified on hardware |
 | LED | Hardware toggle verified |
 | Identity, SD data, zoom, image flips | Source-derived; SD free-space units unverified |
+| Capture modes, recording, formats, periods/framerates, tones | Source-derived; no new hardware tests |
+| Manual FFC and saving custom scenes | Source-derived ACK-only actions; completion/persistence unverified |
 | Fixed sensor gain/offset, disabled automatic FFC, `IR_SCENE_LOCK` RPC | Unproven hypotheses; no guarantees or typed operations |
 
 Manual mode does not establish fixed radiometric calibration or suppression of
-automatic FFC. No hardware integration tests run by default. CLI commands,
-recording/configuration workflows, PWM interactions, model capability detection,
-and radiometry are deferred while investigation continues.
+automatic FFC. No hardware integration tests run by default. PWM configuration
+remains deferred: mappings appear global per function, and PWM palette writes
+use different source-derived encoding from direct palette writes. The Vue Pro
+PWM function list explicitly excludes `IR_SCENE_LOCK`; it stays experimental.
+The app's TCP capability excludes Vue Pro, so USB Ethernet is deferred. CLI,
+general model capability detection, and radiometry also remain deferred.
 
 The package contains `transport.py` (injectable GATT/Bleak), `rpc.py`
 (serialization and lifecycle), `codecs.py` / `properties.py` (typed definitions

@@ -3,7 +3,8 @@
 import asyncio
 import math
 import re
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from enum import Enum
 from typing import Self
@@ -12,6 +13,7 @@ from .constants import FUNCTION, FUNCTION_PARAM, FUNCTION_RESULT, UNKNOWN, VALUE
 from .errors import (
     ConnectionInvalidated,
     ProtocolError,
+    ReconnectRequired,
     RpcTimeout,
     TransportError,
     VerificationError,
@@ -45,6 +47,7 @@ class ChangeEvent:
 class RawWriteResult:
     ack: bytes
     readback: bytes | None
+    reconnect_required: bool = False
 
 
 class RpcSession:
@@ -84,6 +87,7 @@ class RpcSession:
         self.invalid_reason: ConnectionInvalidated | None = None
         self.cleanup_errors: list[Exception] = []
         self._lock = asyncio.Lock()
+        self._transaction_owner: asyncio.Task[object] | None = None
         # Cleanup must not race an ATT write or a partially completed connect.
         self._io_lock = asyncio.Lock()
         self._pending: asyncio.Future[bytes] | None = None
@@ -313,8 +317,31 @@ class RpcSession:
         validate_name(function)
         if parameter is not None and not isinstance(parameter, bytes):
             raise TypeError("Raw parameters must be bytes")
+        async with self.transaction() as transaction:
+            return await transaction.raw_rpc(function, parameter)
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator["RpcTransaction"]:
+        """Serialize a compound operation. Use the handle for RPCs inside it.
+
+        The handle is restricted to its owning task and context lifetime. This
+        prevents accidental parallel RPCs or reuse after releasing the lock.
+        There is no camera-side atomicity or rollback of completed writes.
+        """
+        task = asyncio.current_task()
+        if task is None or task is self._transaction_owner:
+            raise RuntimeError(
+                "Use the active transaction handle; transactions cannot nest"
+            )
         async with self._lock:
-            return await self._exchange(function, parameter)
+            self._ensure_ready()
+            self._transaction_owner = task
+            transaction = RpcTransaction(self, task)
+            try:
+                yield transaction
+            finally:
+                transaction._active = False
+                self._transaction_owner = None
 
     async def read_raw(self, name: str) -> bytes:
         validate_name(name)
@@ -336,18 +363,71 @@ class RpcSession:
         )
 
     async def write_checked(
-        self, name: str, payload: bytes, check: Callable[[bytes], None] | None
+        self,
+        name: str,
+        payload: bytes,
+        check: Callable[[bytes], None] | None,
+        *,
+        disconnect_after_ack: bool = False,
     ) -> RawWriteResult:
         """Hold the lock across ACK and semantic readback checking."""
         validate_name(name)
         if not isinstance(payload, bytes):
             raise TypeError("Raw parameters must be bytes")
-        async with self._lock:
-            ack = await self._exchange(f"W_{name}", payload)
-            if ack != b"\x00":
-                raise WriteRejected(name, ack)
-            readback = None
-            if check is not None:
-                readback = await self._exchange(f"R_{name}")
-                check(readback)
-            return RawWriteResult(ack, readback)
+        async with self.transaction() as transaction:
+            return await transaction.write_checked(
+                name, payload, check, disconnect_after_ack=disconnect_after_ack
+            )
+
+
+class RpcTransaction:
+    """Scoped access to the existing RPC engine while its lock is held."""
+
+    def __init__(self, session: RpcSession, owner: asyncio.Task[object]) -> None:
+        self._session = session
+        self._owner = owner
+        self._active = True
+
+    def _check_owner(self) -> None:
+        if not self._active or asyncio.current_task() is not self._owner:
+            raise RuntimeError(
+                "Transaction handle used outside its owning task/context"
+            )
+
+    async def raw_rpc(self, function: str, parameter: bytes | None = None) -> bytes:
+        self._check_owner()
+        validate_name(function)
+        if parameter is not None and not isinstance(parameter, bytes):
+            raise TypeError("Raw parameters must be bytes")
+        return await self._session._exchange(function, parameter)
+
+    async def read_raw(self, name: str) -> bytes:
+        validate_name(name)
+        return await self.raw_rpc(f"R_{name}")
+
+    async def write_checked(
+        self,
+        name: str,
+        payload: bytes,
+        check: Callable[[bytes], None] | None,
+        *,
+        disconnect_after_ack: bool = False,
+    ) -> RawWriteResult:
+        self._check_owner()
+        validate_name(name)
+        if not isinstance(payload, bytes):
+            raise TypeError("Raw parameters must be bytes")
+        if disconnect_after_ack and check is not None:
+            raise ValueError("Cannot read back on a session being retired")
+        ack = await self._session._exchange(f"W_{name}", payload)
+        if ack != b"\x00":
+            raise WriteRejected(name, ack)
+        if disconnect_after_ack:
+            self._session._invalidate(ReconnectRequired(name))
+            await self._session._wait_cleanup()
+            return RawWriteResult(ack, None, reconnect_required=True)
+        readback = None
+        if check is not None:
+            readback = await self._session._exchange(f"R_{name}")
+            check(readback)
+        return RawWriteResult(ack, readback)

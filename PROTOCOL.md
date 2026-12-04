@@ -12,7 +12,7 @@ Evidence labels used below:
 - **Source:** derived from the decompiled Android application, not necessarily hardware-tested.
 - **Hypothesis:** requires further investigation.
 
-Camera tested: advertised name `VP123456`, address `AA:BB:CC:DD:EE:FF`. Exact part number and firmware version have not yet been queried. Do not assume every camera/firmware behaves identically. The Android package is `com.flir.vuepro`; `ConnectionState.java` refers to app version 2.2.4. The app covers Vue Pro, Finch, and Tyto families, including radiometric variants. Target Vue Pro first.
+Camera tested in the original experiments: advertised name `VP123456`, address `AA:BB:CC:DD:EE:FF`. The owner-specified implementation target is now **Vue Pro firmware `VUE_PRO_V3.3.2`, part number `436-0016-00`**, using the official **FLIR UAS 2 Android application 2.2.4** as the feature reference. `Parameters.PartNumber` maps this part number to non-radiometric `VUE_PRO` (lines 3278–3279). This target information is not new hardware verification of the features below; the implementation has not queried the physical camera during development. Do not assume every camera/firmware behaves identically. The Android package is `com.flir.vuepro`; `ConnectionState.java` refers to app version 2.2.4. The app covers Vue Pro, Finch, and Tyto families, including radiometric variants.
 
 Primary evidence: decompiled `ConnectionState.java`, `Parameters.java`, `CameraProperties.java`, `ColorPalette.java`, `SettingSceneAdjustment.java`; ROI options from `resources/res/values/arrays.xml`; hardware test results in the ChatGPT conversation. Line numbers below refer to the supplied JADX output. Do not copy application code wholesale; implement the observed protocol independently. Decompiled Java can contain incorrect control-flow reconstruction.
 
@@ -66,6 +66,8 @@ One outstanding RPC per camera, including both writes for a setter. Use an `asyn
 
 Source: `ConnectionState.java` 106–111, 186–352, 963–1044, 1047–1202, 470–479, 626–636.
 
+`RECORD_MODE` and `IR_VIDEO_FILE_TYPE` are treated as potentially rebooting configuration writes. The app contains a reboot-confirmation path for these properties (`showDisconnectConfirmationDialog()`, 1205–1233), and distinguishes them from ordinary properties in write-timeout handling (268–284). Exact reboot conditions and timing on VUE_PRO_V3.3.2 remain unverified; a disconnect is not evidence of success. pyvuepro defaults to strict ACK plus readback. Its explicit `RebootPolicy.RECONNECT_AFTER_ACK` instead requires normal ATT completion and exactly `00`, then invalidates/disconnects the session without readback. The result is acknowledged but **unverified**, with `reconnect_required=True`. A fresh connection and explicit readback are needed. A timeout, cancellation, or disconnect during the transaction still raises an error; the policy never treats missing ACKs as success or replays a write.
+
 ## 4. Most important discovery: Manual AGC
 
 **Verified:** `IR_SCENE` accepts `Manual` even though the Vue Pro Android UI does not list it. The camera acknowledges and reads it back as ASCII `Manual`. Independent brightness and contrast writes work. The owner observed no apparent automatic rescaling when moving a hand into the image, and no audible FFC shutter during the test; shutter sounded after restoring the settings. This is preliminary qualitative evidence, not proof of fixed gain/offset or disabled automatic FFC.
@@ -111,7 +113,7 @@ Names below omit the `R_`/`W_` prefix. `u8`, `i8`, `u16le`, `u64le` mean unsigne
 | FW_UPGRADE_VERSION | text or `00` | Read; app interprets zero as empty, although its validator rejects empty |
 | DATETIME | text | Read/write; app generates `yyMMddHHmmssSS` + timezone `±HHMM` (19 chars), two fractional-second digits; opt-in clock write only |
 | SD1_CARD_PRESENT | u8 | Read, 0/1 |
-| FREE_SD1_SPACE | u64le | Read; first 8 bytes, units not independently verified |
+| FREE_SD1_SPACE | u64le | Read; first 8 bytes. App treats as bytes and divides by 1024³ for its GB label; units not independently hardware-verified |
 | IR_SCENE | text | Read/write; see scene list; Manual verified |
 | IR_COLOR_LUT | text | Read/write; palette mapping below |
 | IR_ROI | u8 | Read/write verified; discrete values above |
@@ -125,20 +127,20 @@ Names below omit the `R_`/`W_` prefix. `u8`, `i8`, `u16le`, `u64le` mean unsigne
 | FLIP_HORIZONTALLY | u8 | Read/write 0/1 |
 | FLIP_VERTICALLY | u8 | Read/write 0/1 |
 | LED_ENABLED | u8 | Read/write 0/1; toggle successfully tested |
-| RECORD_STATUS | u8 | Read/write 0 stopped, 1 started |
+| RECORD_STATUS | u8 | Read/write 0 stopped, 1 started; app enum value 2 is INVALID, excluded from typed commands |
 | RECORD_MODE | text | Read/write; Vue Pro UI: PERIODIC_STILL, TIMELAPSE, REALTIME_VIDEO; change may reboot |
 | IR_VIDEO_FILE_TYPE | text | Read/write; Vue Pro UI: MJPEG, H264, TIFF; change may reboot |
 | STILL_FILE_TYPE | text | Read/write; Vue Pro UI: JPEG, FFF, TIFF |
 | ANALOG_VIDEO_TYPE | text | Read/write NTSC/PAL; may disrupt HDMI capture |
-| STILL_PERIOD | u8 | Read validator 0..60; periodic still UI bounds 1..60 |
-| TIMELAPSE_PERIOD | u8 | Read/write 1..60 |
-| PLAYBACK_FRAMERATE | u8 | Read/write 1..60 |
+| STILL_PERIOD | u8 | Read/write 0..60; 0 selects Single in PERIODIC_STILL, 1..60 seconds selects Multiple |
+| TIMELAPSE_PERIOD | u8 | Read/write 1..60 seconds; Vue Pro capability |
+| PLAYBACK_FRAMERATE | u8 | Read/write 1..60 frames/s; Vue Pro capability |
 | RECORD_STATE_TONE | u8 | Read/write 0/1 |
 | SNAPSHOT_TONE | u8 | Read/write 0/1 |
 | BT_TX_POWER | u8 | Read/write 1..100; avoid casual changes |
 | SERIAL_PROTOCOL | text | Read/write; UI offers PWM and MAVLINK; CANBUS exists in shared enum, not offered |
 | SERIAL_DATA_RATE | text | Read/write 57600, 115200, 230400 |
-| USB_INTERFACE | text | Read/write MASS_STORAGE, ETHERNET; model/firmware support unverified |
+| USB_INTERFACE | text | Shared source enum MASS_STORAGE, ETHERNET; TCP capability excludes Vue Pro, so typed Ethernet support is deferred |
 
 Source: `Parameters.java` constants 19–61, validator 1163 onward, enums 1677 onward; `ConnectionState.java` setters 1770–2386 and option lists 2481 onward. In particular `recordingModeList()` and `irVideoFileTypeList()` restrict shared enums by camera family. Serial mode changes in the official app also adjust conflicting PWM assignments; defer typed setter until these interactions are implemented.
 
@@ -175,12 +177,36 @@ Wire names: `Agriculture`, `Contrast`, `Default`, `Fire`, `Indoor`, `Inspection`
 
 Source: `ConnectionState.java` 1948–1960, 2037–2081; `Parameters.java` 247–253. No blind probing of destructive commands.
 
+pyvuepro exposes `perform_ffc()` and `save_custom_scene(1 or 2)` as explicit, source-derived actions. They send `W_IR_DO_FFC` / `W_SAVE_CUSTOM_SCENE`, require exactly `00`, and do not invent `R_` counterparts. An ACK does not prove FFC completion, persistence of a saved scene, or suppression of automatic FFC. Saving overwrites the selected slot; it does not select that scene. FFC never implicitly changes Manual or any other scene.
+
+### Capture modes and recording (source-derived; not hardware-verified)
+
+The four official Vue Pro UI modes correspond to only three recording-mode wire names:
+
+| UI mode | RECORD_MODE | STILL_PERIOD |
+| --- | --- | --- |
+| Single | `PERIODIC_STILL` | `00` (zero) |
+| Multiple | `PERIODIC_STILL` | 1..60 seconds; settings UI initially selects 1 |
+| Time Lapse | `TIMELAPSE` | Not used to distinguish this mode |
+| Video | `REALTIME_VIDEO` | Not used to distinguish this mode |
+
+`recordingModeList()` includes PERIODIC twice for Single/Multiple, then TIMELAPSE and REALTIMEVIDEO for Vue Pro (`ConnectionState.java` 2559–2566). `SettingsCaptureFragment.java` 185–261 writes mode plus period (Single=0, Multiple=1); `updateCaptureMode()` at 1017–1037 interprets the same combination. `DashboardActivity.setCaptureMode()` at 2487–2513 and `getCaptureMode()` at 2530–2549 corroborate this. The dashboard remembers the Multiple period, default 1 (`mCapturePeriodMultiple`, line 197); it sets the period before mode for Multiple, whereas the settings fragment writes mode first. UI labels come from `resources/res/values/arrays.xml` 251–256; the seconds/fps labels are in `resources/res/layout/content_dashboard.xml` around 1433, 1503, 1569. This is source/UI evidence, not a tested four-mode firmware contract.
+
+pyvuepro therefore exposes both the low-level `RecordingMode` and derived `CaptureMode`. `set_capture_mode()` checks STOPPED, reads the current recording mode, writes and verifies any required still period, and writes RECORD_MODE last only if it must change. This library sequencing keeps the period operation before a potentially rebooting mode write; it is an implementation policy, not a hardware-verified ordering requirement. Switching Single/Multiple while already PERIODIC_STILL needs only STILL_PERIOD. Multiple defaults to one second or accepts an explicit 1..60-second period. Time Lapse and Video do not silently change the other mode's period/framerate. The entire local sequence holds the existing RPC lock. Partial writes are possible if a later step fails; there is no automatic rollback, stop/start, retry, or replay.
+
+`start_recording()` / `stop_recording()` send explicit `RECORD_STATUS` 1/0 rather than toggling cached state. The app uses this same control for Single capture; `RECORD_SNAPSHOT` remains Tyto-only according to its capability check. A Single capture may return to STOPPED before readback (an implementation consideration, not a newly observed hardware result). Strict verification reports that as a mismatch and never repeats the capture. Callers can explicitly choose ACK-only recording control; this is not proof that an image was saved.
+
+The app disables mode/photo/video format changes while recording, and disables period/framerate editors (`SettingsCaptureFragment.setCaptureEnabled()`, 598–602; `DashboardActivity.java` 1257–1260, 1294–1303, 2487–2513). Typed configuration setters check RECORD_STATUS under the same transaction lock and raise `RecordingInProgress` instead of implicitly stopping recording. Tones remain independent 0/1 properties. `selectAnalogVideoType()` also queues FFC in the app (1847–1852); the library deliberately leaves this as a separate explicit action because that side effect has not been shown necessary on hardware.
+
+SD status is source-derived: SD1_CARD_PRESENT 0/1 and FREE_SD1_SPACE unsigned little-endian first eight bytes (`Parameters.java` 1251–1268). `DashboardActivity.updateStorage()` at 2240–2250 interprets capacity as bytes, scales by 1024³, and labels the result GB. pyvuepro retains the exact integer, without floating-point conversion, in `get_available_capacity()` / `SDCardStatus.available_bytes`. With no card present, the aggregate status returns `available_bytes=None` and skips the potentially stale free-space read. A present card with zero capacity is distinct from an absent card; the two sequential reads are not a camera-side atomic snapshot.
+
 ## 7. Additional source-derived capability areas
 
 `CameraProperties.java` lines 9–12 defines Vue Pro dashboard/settings lists plus radiometric additions. Lines 13–20 define Finch/Tyto lists; lines 22–113 select model and radiometric capabilities. Use these lists as a starting point, not a proof every firmware supports each property.
 
-- PWM: `NUM_PWM_{1..4}_STATES` (u8: 2/3), `PWM_{1..4}_STATE` (u8: 1/2/3), `PWM_{1..4}_FUNCTION` (text). Mappings `PWM_LUT_STATE_{1..3}`, `PWM_ROI_STATE_{1..3}`, `PWM_SCENE_STATE_{1..3}`, `PWM_REC_MODE_STATE_{1..3}`. Inspect specific setters before implementing; do not assume all mappings share identical encoding. `USB_PWM12_VP` is also referenced.
-- **Important lead:** `Parameters.PWMFunction.IR_SCENE_LOCK` (line 2498) has wire name `IR_SCENE_LOCK` and display label `Scene Lock`. This is a PWM function enum, NOT a confirmed standalone RPC. Investigate UI filtering and firmware support before attempting direct calls or changing PWM configuration. Could be relevant to fixed AGC and FFC.
+- PWM: `NUM_PWM_{1..4}_STATES` (u8: 2/3), `PWM_{1..4}_STATE` (u8: 1/2/3), `PWM_{1..4}_FUNCTION` (text) select per-channel behavior. Mappings `PWM_LUT_STATE_{1..3}`, `PWM_ROI_STATE_{1..3}`, `PWM_SCENE_STATE_{1..3}`, `PWM_REC_MODE_STATE_{1..3}` have only state indices and appear global per function, not per channel (`Parameters.java` 149 onward; `ConnectionState.java` 2069–2073, 2136–2153). PWM palette writes use `getName()`, whereas direct palette selection uses `getFwName()` (1798–1802). In particular, do not reuse direct Ironbow encoding for PWM mappings. Typed PWM configuration remains deferred until mapping scope and encoding behavior are understood. `USB_PWM12_VP` is also referenced.
+- **Experimental only:** `Parameters.PWMFunction.IR_SCENE_LOCK` (line 2498) has wire name `IR_SCENE_LOCK` and display label `Scene Lock`, but `functionsForDevice()` explicitly excludes it from both VUE_PRO and VUE_PRO_RAD lists (2546–2550). It is not a confirmed standalone RPC or supported Vue Pro PWM function. Do not expose a scene-lock API or infer fixed AGC/FFC behavior from this shared enum.
+- USB Ethernet/TCP: `Parameters.TCPSupported()` (191–193) allows Finch and Tyto, excluding Vue Pro. A shared USB_INTERFACE enum is insufficient evidence of Vue Pro Ethernet support; defer typed implementation.
 - Radiometry: `RAD_EMISSIVITY`, `RAD_AIR_TEMP`, `TARGET_RANGE`, `RAD_HUMIDITY`, `RAD_SKY_COND`, `TEMPERATURE_UNIT`, `SPOT_METER`, `SCENE_METER`, `RAD_APPLICATION`, `RAD_OT_ALT`, `RAD_OT_STL`, `RAD_OT_ALT_THRESH`, `RAD_OT_STL_THRESH`, plus radiometry source selectors. Defer typed implementation until exact units, scaling, bounds, and model support have been checked against `Parameters.validate()` and `ConnectionState` setters (2153–2308). Do not infer absolute temperatures from non-radiometric HDMI intensity.
 
 ## 8. Minimal known-working transport pattern
@@ -229,6 +255,8 @@ Adapt to the existing VSCode project; do not replace working code or impose a ne
 5. Unit tests: fake transport, exact bytes and order, unsigned 8/16/64 and signed 8-bit encodings, palette asymmetry, ROI mismatch, write failure, delayed/unsolicited indications, cancellation, timeout invalidation, concurrent caller serialization, disconnect cleanup. Hardware integration tests opt-in; no destructive action or recording by default.
 6. Maintain separate verified vs source-derived vs experimental documentation as new tests arrive.
 
+Current pyvuepro implements the transport, typed settings/actions and capture/recording API described above with mocked Bluetooth tests. Property metadata includes source/verified evidence, notes, `may_reboot`, and `requires_stopped`; actions have separate ACK-only evidence metadata. Existing ordinary writable settings now have symmetric convenience getters/setters. Identity/SD remain read-only; DATETIME remains read-only in the typed API; gain writes remain deferred because `IRGain.supportsDevice()` (Parameters.java 3414–3416) excludes the target non-RAD Vue Pro despite the earlier verified gain read. All 14 official scenes and the additional verified Manual scene remain represented. No new hardware test was performed for these additions, and CLI/PWM/Ethernet/radiometry remain deferred.
+
 Suggested API (adapt names to project):
 
 ```python
@@ -241,7 +269,7 @@ async with VuePro.connect(address) as camera:
 
 ## 10. Next experiments
 
-- Read part number, firmware and serial number to establish exact tested hardware; avoid including serial/MAC in public logs unless desired.
+- Independently read part number/firmware to confirm the owner-specified `436-0016-00` / `VUE_PRO_V3.3.2` target and capture serial only if needed; avoid including serial/MAC in public logs unless desired.
 - Quantify Manual vs Linear: fixed camera, stationary background ROI in OpenCV, introduce/remove warm object outside measurement ROI, compare intensity distributions and clipping. Repeat with same scene temperature and capture settings. No real CV performance data yet.
 - Test manual FFC in Manual, then observe automatic shutter behavior over 15–30 minutes and image drift. Do not claim FFC is disabled based only on an inaudible shutter during a short experiment.
 - Independently vary brightness/contrast, measure response and determine whether mapping is fixed. Test sensor gain behavior separately.

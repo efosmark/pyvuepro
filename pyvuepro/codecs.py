@@ -1,13 +1,14 @@
 """Strict wire codecs. ASCII-looking integer bytes remain integers."""
 
 from dataclasses import dataclass
-from enum import Enum
+from enum import Enum, IntEnum
 from typing import Generic, Protocol, TypeVar
 
 from .errors import DecodeError
 
 T = TypeVar("T")
 E = TypeVar("E", bound=Enum)
+IntE = TypeVar("IntE", bound=IntEnum)
 
 
 class Codec(Protocol[T]):
@@ -111,5 +112,24 @@ class EnumCodec(Generic[E]):
         text = TextCodec().decode(payload)
         try:
             return self.enum_type(text)
+        except ValueError as exc:
+            raise DecodeError(f"Unknown {self.enum_type.__name__}", payload) from exc
+
+
+@dataclass(frozen=True)
+class IntegerEnumCodec(Generic[IntE]):
+    """A binary u8 enum, distinct from ASCII enum names and numeric text."""
+
+    enum_type: type[IntE]
+
+    def encode(self, value: IntE) -> bytes:
+        if not isinstance(value, self.enum_type):
+            raise TypeError(f"Expected {self.enum_type.__name__}")
+        return IntegerCodec(1).encode(value.value)
+
+    def decode(self, payload: bytes) -> IntE:
+        value = IntegerCodec(1).decode(payload)
+        try:
+            return self.enum_type(value)
         except ValueError as exc:
             raise DecodeError(f"Unknown {self.enum_type.__name__}", payload) from exc
