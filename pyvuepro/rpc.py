@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from enum import Enum
+from time import monotonic
 from typing import Self
 
 from .constants import FUNCTION, FUNCTION_PARAM, FUNCTION_RESULT, UNKNOWN, VALUE_CHANGED
@@ -56,6 +57,7 @@ class RpcSession:
     Timeout applies to each RPC, including its GATT writes. A setter and its
     optional readback share one lock; readback has a separate RPC deadline.
     No retries, initialization writes, or automatic change-event reads occur.
+    Optional keepalive reads start only after setup and use the same RPC lock.
     """
 
     def __init__(
@@ -67,6 +69,7 @@ class RpcSession:
         connect_timeout: float = 30.0,
         cleanup_timeout: float = 5.0,
         subscribe_unknown: bool = False,
+        keepalive_interval: float | None = None,
     ) -> None:
         for name, value in (
             ("timeout", timeout),
@@ -77,12 +80,21 @@ class RpcSession:
                 raise ValueError(f"{name} must be finite and positive")
         if not math.isfinite(settle_delay) or settle_delay < 0:
             raise ValueError("settle_delay must be finite and nonnegative")
+        if keepalive_interval is not None and (
+            isinstance(keepalive_interval, bool)
+            or not math.isfinite(keepalive_interval)
+            or keepalive_interval <= 0
+        ):
+            raise ValueError("keepalive_interval must be None or finite and positive")
         self._transport = transport
         self.timeout = timeout
         self._settle_delay = settle_delay
         self._connect_timeout = connect_timeout
         self._cleanup_timeout = cleanup_timeout
         self._subscribe_unknown = subscribe_unknown
+        self._keepalive_interval = keepalive_interval
+        self._keepalive_task: asyncio.Task[None] | None = None
+        self._last_rpc_at = 0.0
         self._state = SessionState.NEW
         self.invalid_reason: ConnectionInvalidated | None = None
         self.cleanup_errors: list[Exception] = []
@@ -108,6 +120,10 @@ class RpcSession:
     def is_valid(self) -> bool:
         return self._state is SessionState.READY and self._transport.is_connected
 
+    @property
+    def keepalive_interval(self) -> float | None:
+        return self._keepalive_interval
+
     async def __aenter__(self) -> Self:
         await self.open()
         return self
@@ -132,6 +148,12 @@ class RpcSession:
                         await asyncio.sleep(self._settle_delay)
                         self._check_connecting()
                 self._state = SessionState.READY
+                # Allow a full idle interval after setup, without an initial RPC.
+                self._last_rpc_at = monotonic()
+                if self._keepalive_interval is not None:
+                    self._keepalive_task = asyncio.create_task(
+                        self._keepalive(), name="pyvuepro-keepalive"
+                    )
             except asyncio.CancelledError:
                 self._invalidate(ConnectionInvalidated("Connection setup cancelled"))
                 await self._wait_cleanup()
@@ -169,10 +191,46 @@ class RpcSession:
         self._fail_pending(ConnectionInvalidated("Session closed"))
         self._start_cleanup()
         await self._wait_cleanup()
+        if (
+            self._keepalive_task is not None
+            and self._keepalive_task is not asyncio.current_task()
+        ):
+            await asyncio.shield(
+                asyncio.gather(self._keepalive_task, return_exceptions=True)
+            )
 
     def _start_cleanup(self) -> None:
+        if (
+            self._keepalive_task is not None
+            and not self._keepalive_task.done()
+            and self._keepalive_task is not asyncio.current_task()
+        ):
+            self._keepalive_task.cancel()
         if self._cleanup_task is None:
             self._cleanup_task = asyncio.create_task(self._cleanup())
+
+    async def _keepalive(self) -> None:
+        interval = self._keepalive_interval
+        assert interval is not None
+        try:
+            while self._state is SessionState.READY:
+                remaining = interval - (monotonic() - self._last_rpc_at)
+                await asyncio.sleep(max(0.0, remaining))
+                async with self.transaction() as transaction:
+                    # Traffic completing while we slept or waited for the lock
+                    # makes an already scheduled heartbeat redundant.
+                    if monotonic() - self._last_rpc_at >= interval:
+                        await transaction.read_raw("DATETIME")
+        except asyncio.CancelledError:
+            raise
+        except ConnectionInvalidated:
+            # The RPC/lifecycle engine owns the reason and disconnect attempt.
+            pass
+        except Exception as exc:
+            error = TransportError("Unexpected keepalive failure")
+            error.__cause__ = exc
+            self._invalidate(error)
+            await self._wait_cleanup()
 
     async def _wait_cleanup(self) -> None:
         if self._cleanup_task is not None:
@@ -180,6 +238,8 @@ class RpcSession:
             await asyncio.shield(self._cleanup_task)
 
     async def _cleanup(self) -> None:
+        # Do not join the keepalive here: an in-flight heartbeat can itself be
+        # awaiting this cleanup after timeout/cancellation. close() joins it.
         async with self._io_lock:
             await self._disconnect()
 
@@ -276,6 +336,9 @@ class RpcSession:
                     self._ensure_ready()
                 result = await future
                 self._ensure_ready()
+                # A completed wire exchange, independent of typed value decoding
+                # or write application, proves recent command-channel activity.
+                self._last_rpc_at = monotonic()
                 return result
         except asyncio.CancelledError:
             self._invalidate(

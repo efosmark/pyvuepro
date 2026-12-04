@@ -29,6 +29,7 @@ class MockBluetoothTransport:
             "SERIAL_NUMBER": b"test-serial",
             "FW_VERSION": b"test-firmware",
             "FW_UPGRADE_VERSION": b"\x00",
+            "DATETIME": b"26120312000000-0800",
             "IR_ZOOM": b"\x64\x00",
             "IR_GAIN": b"\x02",
             "FLIP_HORIZONTALLY": b"\x00",

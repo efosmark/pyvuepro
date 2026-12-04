@@ -50,6 +50,47 @@ async def inspect_camera(address: str) -> None:
 after subscriptions, a 30-second setup deadline, and a 5-second deadline per
 cleanup operation. Each is configurable. No RPC runs during initialization.
 
+## Optional Bluetooth keepalive
+
+FLIR documents a 120-second command-inactivity timeout for the Vue Pro Bluetooth
+radio. The Android app's source reads DATETIME every 5000 ms while visible or in
+Show Mode, after initialization (`pingKiteIfInShowMode()`). This is documentation
+and source evidence; pyvuepro's keepalive has not yet been validated on hardware.
+
+`keepalive_interval` defaults to `None`, preserving the previous behavior. To
+opt in, supply a finite positive interval in seconds:
+
+```python
+async with VuePro.connect(address, keepalive_interval=5.0) as camera:
+    # Reads and explicitly requested writes work normally while the context is open.
+    print(await camera.get_scene())
+```
+
+The same parameter is accepted by `VuePro(mock_transport, ...)` and `RpcSession`.
+The task starts only after subscriptions and settling complete, waits a full
+interval, and issues read-only `R_DATETIME` through the existing serialized RPC
+mechanism. It never writes the clock or sends a camera-side persistence command.
+Monotonic time measures inactivity. A successfully completed wire exchange
+(ATT completion plus its correlated result) postpones the next heartbeat;
+this records channel activity independently of typed decoding or whether a
+setting was applied. Change indications alone do not postpone it. Inactivity
+is checked again after acquiring the transaction lock, so traffic completing
+while the heartbeat waits suppresses a redundant read. A heartbeat cannot
+interrupt a write/readback pair or a compound capture transaction.
+
+Keepalive failure uses the same timeout/invalidation rules as foreground RPCs:
+the session is invalidated and disconnect is attempted, with the cause retained
+in `camera.rpc.invalid_reason`. There are no automatic retries or reconnects.
+Closing, remote disconnect, and configuration retirement stop the task; normal
+`close()` waits for it and transport cleanup. No task is started after failed
+setup. Choose an interval comfortably below 120 seconds; scheduling delays and
+long-held transactions can delay a heartbeat, so continued radio availability
+is not guaranteed.
+
+Keepalive operates only while this connection is open. **The camera may still
+disable its Bluetooth radio after disconnecting.** No camera-side Persistent
+Bluetooth property has been independently established or added to the library.
+
 ## Explicit setting changes
 
 ```python
