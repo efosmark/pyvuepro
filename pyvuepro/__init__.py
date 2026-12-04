@@ -1,36 +1,71 @@
 """FLIR Vue Pro control. Importing this package performs no Bluetooth I/O."""
 
 from . import properties
-from .camera import Identity, VuePro, WriteResult
+from .camera import (
+    ActionResult,
+    CaptureModeResult,
+    Identity,
+    SDCardStatus,
+    VuePro,
+    WriteResult,
+)
 from .errors import (
     ConnectionInvalidated,
     DecodeError,
     ProtocolError,
+    ReconnectRequired,
+    RecordingInProgress,
     RpcTimeout,
     TransportError,
     VerificationError,
     VueProError,
     WriteRejected,
 )
-from .properties import Evidence, Palette, Property, Scene
+from .properties import (
+    Action,
+    AnalogVideoFormat,
+    CaptureMode,
+    Evidence,
+    IRVideoFormat,
+    Palette,
+    PhotoFormat,
+    Property,
+    RebootPolicy,
+    RecordingMode,
+    RecordingStatus,
+    Scene,
+)
 from .rpc import ChangeEvent, RawWriteResult, RpcSession, SessionState
 from .transport import BluetoothTransport, DiscoveredCamera, scan
 
 __all__ = [
+    "Action",
+    "ActionResult",
+    "AnalogVideoFormat",
     "BluetoothTransport",
     "ChangeEvent",
+    "CaptureMode",
+    "CaptureModeResult",
     "ConnectionInvalidated",
     "DecodeError",
     "DiscoveredCamera",
     "Evidence",
     "Identity",
+    "IRVideoFormat",
     "Palette",
+    "PhotoFormat",
     "Property",
     "ProtocolError",
     "RawWriteResult",
+    "RebootPolicy",
+    "ReconnectRequired",
+    "RecordingInProgress",
+    "RecordingMode",
+    "RecordingStatus",
     "RpcSession",
     "RpcTimeout",
     "Scene",
+    "SDCardStatus",
     "SessionState",
     "TransportError",
     "VerificationError",

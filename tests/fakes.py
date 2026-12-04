@@ -29,6 +29,22 @@ class MockBluetoothTransport:
             "SERIAL_NUMBER": b"test-serial",
             "FW_VERSION": b"test-firmware",
             "FW_UPGRADE_VERSION": b"\x00",
+            "IR_ZOOM": b"\x64\x00",
+            "IR_GAIN": b"\x02",
+            "FLIP_HORIZONTALLY": b"\x00",
+            "FLIP_VERTICALLY": b"\x00",
+            "ANALOG_VIDEO_TYPE": b"NTSC",
+            "STILL_FILE_TYPE": b"JPEG",
+            "IR_VIDEO_FILE_TYPE": b"MJPEG",
+            "RECORD_MODE": b"PERIODIC_STILL",
+            "RECORD_STATUS": b"\x00",
+            "STILL_PERIOD": b"\x01",
+            "TIMELAPSE_PERIOD": b"\x01",
+            "PLAYBACK_FRAMERATE": b"\x1e",
+            "RECORD_STATE_TONE": b"\x00",
+            "SNAPSHOT_TONE": b"\x00",
+            "SD1_CARD_PRESENT": b"\x01",
+            "FREE_SD1_SPACE": (8 * 1024**3).to_bytes(8, "little"),
         }
         self.parameter = b""
         self.ack = b"\x00"
