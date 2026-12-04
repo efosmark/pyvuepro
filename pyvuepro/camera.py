@@ -88,6 +88,7 @@ class VuePro:
         connect_timeout: float = 30.0,
         cleanup_timeout: float = 5.0,
         subscribe_unknown: bool = False,
+        keepalive_interval: float | None = None,
     ) -> None:
         self.rpc = RpcSession(
             transport,
@@ -96,6 +97,7 @@ class VuePro:
             connect_timeout=connect_timeout,
             cleanup_timeout=cleanup_timeout,
             subscribe_unknown=subscribe_unknown,
+            keepalive_interval=keepalive_interval,
         )
 
     @classmethod
@@ -108,6 +110,7 @@ class VuePro:
         connect_timeout: float = 30.0,
         cleanup_timeout: float = 5.0,
         subscribe_unknown: bool = False,
+        keepalive_interval: float | None = None,
     ) -> Self:
         """Return an unopened async context manager; no camera access yet."""
         return cls(
@@ -117,6 +120,7 @@ class VuePro:
             connect_timeout=connect_timeout,
             cleanup_timeout=cleanup_timeout,
             subscribe_unknown=subscribe_unknown,
+            keepalive_interval=keepalive_interval,
         )
 
     async def __aenter__(self) -> Self:
