@@ -149,7 +149,7 @@ IR_SCENE = Property(
 )
 IR_COLOR_LUT = Property(
     "IR_COLOR_LUT",
-    EnumCodec(Palette, ((Palette.IRONBOW, "Ironbow1"),)),
+    EnumCodec(Palette),
     True,
     Evidence.SOURCE,
     Evidence.SOURCE,
