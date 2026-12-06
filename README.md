@@ -8,7 +8,7 @@ Configure imaging parameters, select palettes, control recording, trigger flat-f
 
 ## Features and compatibility
 
-- Async Python 3.11+ API with an optional Bleak backend.
+- Async Python 3.11+ API with a Bleak backend and injectable transport.
 - Typed camera settings, validation, and readback verification.
 - All nine Vue Pro palettes, digital zoom, image orientation, and enhancement controls.
 - Scene lock and explicit FFC control.
@@ -20,20 +20,20 @@ Hardware validation currently covers a **non-radiometric Vue Pro, part 436-0016-
 
 For details, see:
 
-- [PROTOCOL.md](PROTOCOL.md) — GATT interface, wire formats, command reference, and implementation semantics.
-- [HARDWARE.md](HARDWARE.md) — hardware test results, firmware quirks, and outstanding experiments.
+- [PROTOCOL.md](https://github.com/efosmark/pyvuepro/blob/main/PROTOCOL.md) — GATT interface, wire formats, command reference, and implementation semantics.
+- [HARDWARE.md](https://github.com/efosmark/pyvuepro/blob/main/HARDWARE.md) — hardware test results, firmware quirks, and outstanding experiments.
 
 This project is independent of and not affiliated with FLIR or Teledyne.
 
 ## Installation
 
-From a checkout of the repository:
+Install the published package (once the initial release is available):
 
 ~~~sh
-python -m pip install '.[ble]'
+python -m pip install pyvuepro
 ~~~
 
-The `ble` extra installs Bleak for discovery and camera connections. On Linux, a working BlueZ Bluetooth adapter is required. Installing without the extra provides the core library for use with an injected transport.
+From a repository checkout, use `python -m pip install .` instead. Bleak is installed by default. On Linux, a working BlueZ Bluetooth adapter is required for hardware access. Mock or custom transports remain supported. The legacy `ble` extra remains accepted for compatibility.
 
 ## Quick start
 
@@ -130,7 +130,7 @@ assert await camera.get_scene_lock()
 
 **Configure ROI and scene before locking.** Writing ROI, even its existing value, releases the lock. Changing from Linear to Outdoor also released it; reapplying Linear did not. The library does not automatically restore the lock.
 
-`Scene.MANUAL` is a separate imaging mode, not the scene-lock switch. Automatic FFC was observed in both unlocked Linear and unlocked Manual.
+`Scene.MANUAL` is a separate imaging mode, not the scene-lock switch. Brightness and contrast visibly affect Manual mode on the tested camera; higher raw brightness darkens WhiteHot output. See [Manual imaging observations](https://github.com/efosmark/pyvuepro/blob/main/HARDWARE.md#manual-imaging-scene). Automatic FFC was observed in both unlocked Linear and unlocked Manual.
 
 To request FFC explicitly:
 
@@ -141,7 +141,7 @@ print(result.ack)
 
 Explicit FFC has been observed to actuate the shutter in Linear and Manual. When locked, the command was acknowledged and the lock remained enabled; physical actuation in that specific case has not been independently confirmed. An ACK does not indicate calibration completion or establish a safe frame-resumption time.
 
-Periodically calibrate as needed for sensor drift. Restore the original lock state after experiments; closing the connection does not unlock the scene. A stable display mapping does not imply calibrated temperatures or fixed sensor gain and offset. See the [scene-lock experiments](HARDWARE.md#scene-lock-and-ffc).
+Periodically calibrate as needed for sensor drift. Restore the original lock state after experiments; closing the connection does not unlock the scene. A stable display mapping does not imply calibrated temperatures or fixed sensor gain and offset. See the [scene-lock experiments](https://github.com/efosmark/pyvuepro/blob/main/HARDWARE.md#scene-lock-and-ffc).
 
 ### Saving a custom scene
 
@@ -251,19 +251,19 @@ logger.setLevel(logging.DEBUG)
 logger.addHandler(logging.StreamHandler())
 ~~~
 
-The library installs no logging handlers by default. RPC debug records contain function names, known payloads/responses, elapsed times, and failure outcomes. Identity, DATETIME, and unknown/experimental payloads are redacted; backend exception messages and device identifiers are not emitted by this logger. See [protocol diagnostics](PROTOCOL.md#diagnostics).
+The library installs no logging handlers by default. RPC debug records contain function names, known payloads/responses, elapsed times, and failure outcomes. Identity, DATETIME, and unknown/experimental payloads are redacted; backend exception messages and device identifiers are not emitted by this logger. See [protocol diagnostics](https://github.com/efosmark/pyvuepro/blob/main/PROTOCOL.md#diagnostics).
 
 ## Development
 
 ~~~sh
-python -m pip install -e '.[ble,dev]'
+python -m pip install -e '.[dev]'
 python -m unittest discover -v
 python -m mypy
 python -m ruff check pyvuepro tests
 python -m ruff format --check pyvuepro tests
 ~~~
 
-Unit tests use an injected mock transport; they do not require Bleak, BlueZ, or a camera.
+Unit tests use an injected mock transport; they do not require a Bluetooth adapter, BlueZ, or a camera.
 
 | Module | Responsibility |
 | --- | --- |

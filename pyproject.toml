@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,10 +8,30 @@ version = "0.1.0"
 description = "Typed, asynchronous FLIR Vue Pro BLE control"
 readme = "README.md"
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "Evan Fosmark"}]
+dependencies = ["bleak>=1,<4"]
+keywords = ["flir", "vue-pro", "thermal-imaging", "bluetooth", "ble", "infrared"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Typing :: Typed",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+
+[project.urls]
+Homepage = "https://github.com/efosmark/pyvuepro"
+Repository = "https://github.com/efosmark/pyvuepro"
+Issues = "https://github.com/efosmark/pyvuepro/issues"
+Documentation = "https://github.com/efosmark/pyvuepro#readme"
 
 [project.optional-dependencies]
-ble = ["bleak>=1,<4"]
-dev = ["mypy>=1.13", "ruff>=0.9"]
+ble = ["bleak>=1,<4"] # Compatibility with existing installations.
+dev = ["mypy>=1.13", "ruff>=0.9", "build", "twine"]
 
 [tool.setuptools]
 packages = ["pyvuepro"]
