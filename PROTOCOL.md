@@ -220,7 +220,7 @@ Source: `Parameters.IRColorLut`, `ColorPalette.java`, `ConnectionState.irColorLu
 | IR_ZOOM, both flips | Preserve |
 | IR_DO_FFC | Preserves |
 
-These are observed interactions, not an exhaustive state machine. Brightness and contrast writes while locked read back correctly but produced no apparent visual change in Linear. The transfer function and other scene combinations remain uncharacterized.
+These are observed interactions, not an exhaustive state machine. Brightness and contrast writes while locked read back correctly but produced no apparent visual change in Linear. Subsequent Manual-mode tests showed visible effects; see [hardware observations](HARDWARE.md#manual-imaging-scene). The exact transfer function remains quantitatively unverified.
 
 The library sends same-value writes, does not automatically query the lock after other setters, and does not restore it implicitly. Scene lock is never automatically changed on connect or close. Apply scene and ROI before enabling it.
 

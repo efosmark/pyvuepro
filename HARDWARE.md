@@ -27,7 +27,7 @@ A successful write and matching readback establish stored/reported state, not ne
 | ROI | 10/25/50/100 applied; invalid inputs coerced | 33/66/75 |
 | Palettes | All nine read/write and visual effects | Other firmware |
 | Zoom, flips, LED | Read/write and visual effects | Other firmware |
-| Brightness/contrast | Tested reads/writes | No visible change in locked Linear test; other conditions |
+| Brightness/contrast | Reads/writes; visible effects in Manual | Quantitative transfer function and other firmware |
 | DDE/ACE/SSO | Tested reads/writes | Image effects across scenes |
 | FFC | ACK plus shutter activation in Linear/Manual | Physical actuation while locked and completion timing |
 | Capture/output/recording | Read current settings | Configuration writes, actual file creation, reboot conditions |
@@ -109,7 +109,7 @@ Each of the 12 tests below began with verified scene lock enabled, applied the s
 
 Earlier palette changes and the explicit FFC command also preserved the lock.
 
-No visible change was noticed during the locked Linear brightness/contrast tests. A stored setting may not control the active transfer function, or its effect may depend on the selected scene. These possibilities are hypotheses, not conclusions. Test other combinations of Manual/Linear and lock on/off before claiming software-controlled AGC.
+No visible change was noticed during the locked Linear brightness/contrast tests. A stored setting may not control the active transfer function, or its effect may depend on the selected scene. These possibilities are hypotheses, not conclusions. Subsequent Manual-mode testing established visible brightness and contrast effects, described below.
 
 Configure scene, ROI, and any other desired settings before locking. A scene transition may alter other properties; preserve actual pre-test state and restore lock last.
 
@@ -117,7 +117,13 @@ Configure scene, ROI, and any other desired settings before locking. A scene tra
 
 Before scene lock was identified, the hidden ASCII scene `Manual` was accepted with ACK `00` and read back correctly. Brightness `00 20` (8192, u16le) and contrast `40` (64, u8) were written and read back. The image did not appear to rescale during an initial hand-in-frame observation.
 
-This preliminary observation does not establish a fixed transfer function or disabled FFC. The later unlocked Manual shutter observations above directly establish that periodic FFC can continue.
+Subsequent visual testing confirmed that brightness and contrast affect Manual mode. Higher raw brightness darkened the image in WhiteHot; the useful indoor brightness range was roughly 7800–8200, depending on contrast. At brightness 8192, contrast around 10 was useful. These are scene-dependent observations, not factory defaults. No visible effect was observed in other tested scenes.
+
+The [Tau 2 Product Specification, revision 140, section 3.3.2.6.4](https://www.termocam.it/pdf/termocamere/flirtau2/tau2_spec.pdf#page=37) documents Manual AGC as `clip(127 + (contrast / 64) * (input - brightness), 0, 255)`, where input is a 14-bit intensity. This is consistent with the observations but has not been quantitatively verified on this Vue Pro.
+
+Attempts to select `AutoBright`, `OnceBright`, `Auto Bright`, `Once Bright`, `Auto_Bright`, and `Once_Bright` via `W_IR_SCENE` returned `ff`. These spellings are rejected on the tested firmware; this does not rule out another interface to the underlying Tau modes. An accidental `W_W_IR_SCENE` returned `fe`; the meaning of that code remains provisional.
+
+The preliminary observation does not establish a fixed transfer function or disabled FFC. The later unlocked Manual shutter observations above directly establish that periodic FFC can continue.
 
 ## ROI
 
